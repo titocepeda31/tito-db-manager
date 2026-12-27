@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+define('TITO_DB_MANAGER_WORKER', true); // Private host callbacks may read auth state during maintenance.
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 use TitoLabs\DbManager\{Problem,Runtime};

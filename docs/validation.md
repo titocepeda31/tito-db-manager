@@ -10,3 +10,5 @@ Primer paquete independiente. No confundir publicación del código con desplieg
 - PHP8.3/MariaDB10.11 en GitHub Actions: comprobar el resultado del commit publicado; no atribuirle los resultados del entorno local.
 
 Pendientes de aceptación de producción: adaptar la sesión y permiso global del anfitrión; comprobar que todos los escritores cooperan con mantenimiento; validar PHP/extensiones y mysqldump disponibles en cPanel; configurar factor/clave/rutas/retención por canal privado; ensayar restauración y ciclo completo en staging. Los callbacks de ejemplo no otorgan acceso por defecto.
+
+GitHub Actions: commit157f3fc1884a691a58846bface4a070dd72319f4, ejecución52166251632, aprobada: PHP8.3/MariaDB10.11 (64 controles de unidad/API y22 de BD/backup/restore) y navegador PC/móvil. El primer intento detectó incompatibilidad del runner ubuntu-latest con Chromium1.56 y del cliente de backup; se fijó Ubuntu24.04 y se repitieron ambas tareas correctamente. Cambios posteriores deben revalidarse por su SHA.
