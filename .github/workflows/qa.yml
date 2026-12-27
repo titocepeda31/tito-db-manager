@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   php:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       mariadb:
         image: mariadb:10.11
@@ -30,7 +30,7 @@ jobs:
           QA_DISPOSABLE_DATABASE: '1'
           QA_DB_PASSWORD: synthetic-qa-password
   panel:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
