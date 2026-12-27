@@ -1,0 +1,21 @@
+{
+  "name": "titolabs/db-manager",
+  "description": "Módulo privado para revisar y autorizar migraciones SQL desde una API PHP",
+  "type": "library",
+  "license": "proprietary",
+  "require": {
+    "php": "^8.3",
+    "ext-pdo": "*",
+    "ext-pdo_sqlite": "*",
+    "ext-pdo_mysql": "*",
+    "ext-sodium": "*",
+    "doctrine/dbal": "^4.4",
+    "phpmyadmin/sql-parser": "^5.11",
+    "spomky-labs/otphp": "^11.3",
+    "slim/slim": "^4.15",
+    "slim/psr7": "^1.8"
+  },
+  "autoload": {"psr-4": {"TitoLabs\\DbManager\\": "src/"}},
+  "scripts": {"test": "php tests/run.php"},
+  "config": {"sort-packages": true, "allow-plugins": false}
+}

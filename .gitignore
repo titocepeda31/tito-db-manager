@@ -1,0 +1,7 @@
+/vendor/
+/node_modules
+/runtime/
+/config.php
+*.sqlite*
+*.log
+*.sql.gz

@@ -1,0 +1,208 @@
+<?php
+declare(strict_types=1);
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+use OTPHP\TOTP;
+use Slim\Factory\AppFactory;
+use Slim\Psr7\Factory\ServerRequestFactory;
+use TitoLabs\DbManager\{Api,Backup,MaintenanceGate,Manager,Problem,SecondFactor,SqlPlan,State,Target};
+
+final class FakeTarget implements Target
+{
+    public array $executed = [];
+    public string $schema = 'initial';
+    public bool $fail = false;
+    public function __construct(private string $name = 'fake') {}
+    public function identity(): string { return hash('sha256', $this->name); }
+    public function schemaHash(): string { return hash('sha256', $this->schema); }
+    public function overview(): array { return ['available'=>true,'schema_sha256'=>$this->schemaHash()]; }
+    public function tables(string $after): array { return ['tables'=>[['name'=>'example']], 'next_after'=>null]; }
+    public function table(string $name): array { return ['name'=>$name,'columns'=>[['name'=>'id','type'=>'int']]]; }
+    public function exclusive(callable $work): mixed { return $work(); }
+    public function execute(string $sql): void {
+        if ($this->fail && count($this->executed) === 1) { throw new RuntimeException('synthetic private DB error'); }
+        $this->executed[] = $sql;
+    }
+}
+final class FakeBackup implements Backup
+{
+    public int $calls = 0;
+    public bool $fail = false;
+    public function create(string $target, string $migration): string {
+        $this->calls++;
+        if ($this->fail) { throw new Problem('backup_failed'); }
+        return hash('sha256', 'synthetic backup');
+    }
+}
+
+$checks = 0;
+function check(bool $ok, string $message): void {
+    global $checks;
+    if (!$ok) { throw new RuntimeException($message); }
+    $checks++;
+}
+function problem(string $reason, callable $fn): void {
+    try { $fn(); } catch (Problem $e) { check($e->reason === $reason, "Expected $reason, received {$e->reason}"); return; }
+    throw new RuntimeException("Expected failure: $reason");
+}
+$temporary = [];
+function fixture(): array {
+    global $temporary;
+    $dir = sys_get_temp_dir() . '/tito-db-test-' . bin2hex(random_bytes(8));
+    $temporary[] = $dir;
+    $store = new State($dir);
+    $factor = new SecondFactor($store, random_bytes(32));
+    $uri = $factor->provision('owner:1');
+    parse_str(parse_url($uri, PHP_URL_QUERY), $parameters);
+    // Synthetic local fixture. Real enrolment goes through the CLI enable command.
+    $store->db->exec('UPDATE factors SET enabled=1');
+    $target = new FakeTarget();
+    return [$store,$factor,$target,new Manager($store,$target,new SqlPlan(),$factor),TOTP::create($parameters['secret'])];
+}
+function approve(array $f, array $migration): void {
+    [$store,,$target,$manager,$otp] = $f;
+    $manager->approve('owner:1', $migration['id'], $migration['sha256'], $target->schemaHash(), $otp->now());
+}
+
+try {
+    $parser = new SqlPlan();
+    $sql = "-- header\nCREATE TABLE example (id INT, note VARCHAR(30));\nINSERT INTO example VALUES (1,'a;b'); /* ignored ; */";
+    check(count($parser->parse($sql)) === 2, 'Semicolons inside strings/comments must not split statements');
+    check($parser->summary($sql)[0]['implicit_commit_possible'], 'DDL warning');
+    check($parser->summary($sql)[1]['changes_data'], 'DML warning');
+    foreach (["SET @x=1", "PREPARE x FROM 'SELECT 1'", "SELECT 1", "CREATE USER someone", "CALL p()", "TRUNCATE example"] as $bad) {
+        try { $parser->parse($bad); throw new RuntimeException('Unsupported SQL accepted'); } catch (Problem) { $checks++; }
+    }
+    problem('dynamic_or_executable_sql_not_supported', fn()=>$parser->parse('/*!50000 DROP TABLE example */;'));
+    problem('dynamic_or_executable_sql_not_supported', fn()=>$parser->parse("DELIMITER $$\nCREATE TABLE a(id int)$$"));
+    problem('sql_utf8_max_256k_required', fn()=>$parser->parse(str_repeat('x',262145)));
+    problem('sql_parse_error', fn()=>$parser->parse("CREATE TABLE x (id int;"));
+
+    $f = fixture(); [$store,$factor,$target,$manager,$otp] = $f;
+    check((fileperms($temporary[array_key_last($temporary)].'/control.sqlite') & 0777) === 0600, 'Private SQLite mode');
+    $row = $manager->upload('owner:1','001_example.sql',$sql);
+    check(!$target->executed && $row['state'] === 'pending', 'Upload must never execute');
+    check(!str_contains($store->db->query('SELECT box FROM factors')->fetchColumn(), $otp->getSecret()), 'TOTP secret sealed');
+    problem('migration_already_uploaded', fn()=>$manager->upload('owner:1','duplicate.sql',$sql));
+    problem('sql_filename_required', fn()=>$manager->upload('owner:1','../x.php',$sql));
+    problem('migration_not_pending_or_changed', fn()=>$manager->approve('owner:1',$row['id'],str_repeat('0',64),$target->schemaHash(),$otp->now()));
+    problem('invalid_or_reused_factor', fn()=>$manager->approve('owner:1',$row['id'],$row['sha256'],$target->schemaHash(),'bad'));
+    check((int)$store->db->query('SELECT failures FROM factors')->fetchColumn() === 1, 'Failed OTP attempt persists');
+    approve($f,$row);
+    check($manager->detail($row['id'])['state'] === 'queued' && !$target->executed, 'Approval queues only');
+    $backup = new FakeBackup();
+    $result = $manager->runNext($backup, static fn(string $actor):bool=>true);
+    check($result['state'] === 'succeeded' && count($target->executed) === 2 && $backup->calls === 1, 'Worker executes individual statements after backup');
+    check($manager->runNext($backup, static fn(string $actor):bool=>true)['processed'] === 0, 'No automatic replay');
+    problem('migration_not_pending_or_changed', fn()=>approve($f,$row));
+    $next = $manager->upload('owner:1','002_example.sql','ALTER TABLE example ADD flag INT');
+    problem('invalid_or_reused_factor', fn()=>approve($f,$next));
+    $other = new Manager($store,new FakeTarget('other'),new SqlPlan(),$factor);
+    problem('migration_not_found', fn()=>$other->detail($row['id']));
+
+    $f = fixture(); [,, $target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_drift.sql','CREATE TABLE a(id INT)');
+    $target->schema = 'changed';
+    problem('schema_changed_upload_review_again',fn()=>approve($f,$r));
+    $r = $manager->review('owner:1',$r['id']);
+    approve($f,$r);
+    $target->schema = 'changed again';
+    check($manager->runNext(new FakeBackup(), static fn(string $actor):bool=>true)['error'] === 'schema_changed', 'Recheck drift inside worker');
+    check(!$target->executed, 'Drift prevents SQL');
+
+    $f = fixture(); [,, $target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_backup.sql','CREATE TABLE a(id INT)'); approve($f,$r);
+    $backup = new FakeBackup(); $backup->fail = true;
+    check($manager->runNext($backup, static fn(string $actor):bool=>true)['error'] === 'backup_failed' && !$target->executed, 'Backup failure blocks SQL');
+
+    $f = fixture(); [$store,, $target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_partial.sql','CREATE TABLE a(id INT); ALTER TABLE a ADD x INT'); approve($f,$r);
+    $target->fail = true;
+    $result = $manager->runNext(new FakeBackup(), static fn(string $actor):bool=>true);
+    check($result['state'] === 'failed' && !str_contains(json_encode($result), 'private DB'), 'SQL errors are private');
+    check((int)$manager->detail($r['id'])['last_step'] === 1, 'Partial completion checkpoint');
+    $r2 = $manager->upload('owner:1','002_blocked.sql','CREATE TABLE b(id INT)');
+    problem('unfinished_migration_requires_review',fn()=>approve($f,$r2));
+    check($manager->runNext(new FakeBackup(), static fn(string $actor):bool=>true)['processed'] === 0 && count($target->executed) === 1,'No retry after partial failure');
+
+    $f = fixture(); [$store,,$target,$manager,$otp] = $f;
+    $r = $manager->upload('owner:1','001_rate.sql','CREATE TABLE a(id INT)');
+    for($i=0;$i<5;$i++) { problem('invalid_or_reused_factor',fn()=>$manager->approve('owner:1',$r['id'],$r['sha256'],$target->schemaHash(),'not-a-code')); }
+    problem('invalid_or_reused_factor',fn()=>approve($f,$r));
+    check($manager->detail($r['id'])['state'] === 'pending','Rate limit blocks even correct OTP');
+
+    $f = fixture(); [$store,,$target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_expired.sql','CREATE TABLE a(id INT)'); approve($f,$r);
+    $store->db->exec('UPDATE migrations SET approved_at=0');
+    check($manager->runNext(new FakeBackup(), static fn(string $actor):bool=>true)['error']==='approval_expired' && !$target->executed,'Stale approval blocks SQL');
+    $f = fixture(); [$store,,$target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_integrity.sql','CREATE TABLE a(id INT)'); approve($f,$r);
+    $store->db->exec("UPDATE migrations SET sql='DROP TABLE a'");
+    check($manager->runNext(new FakeBackup(), static fn(string $actor):bool=>true)['error']==='file_integrity_failed' && !$target->executed,'Tampered stored SQL blocks execution');
+    $f = fixture(); [$store,,$target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_interrupted.sql','CREATE TABLE a(id INT)'); approve($f,$r);
+    $store->db->exec("UPDATE migrations SET state='running'");
+    check($manager->runNext(new FakeBackup(), static fn(string $actor):bool=>true)['processed']===0 && $manager->detail($r['id'])['state']==='interrupted','Interrupted job is never blindly retried');
+
+    $f = fixture(); [$store,,$target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_revoked.sql','CREATE TABLE a(id INT)'); approve($f,$r);
+    $store->db->exec('UPDATE factors SET enabled=0');
+    check($manager->runNext(new FakeBackup(), static fn(string $actor):bool=>true)['error']==='approval_revoked' && !$target->executed,'Revoked second factor cancels queued approval');
+    $f = fixture(); [,, $target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_disabled.sql','CREATE TABLE a(id INT)'); approve($f,$r);
+    check($manager->runNext(new FakeBackup(), static fn(string $actor):bool=>false)['error']==='approval_revoked' && !$target->executed,'Revalidate owner activity before executing');
+    $f = fixture(); [$store,, $target,$manager] = $f;
+    $r = $manager->upload('owner:1','001_during_backup.sql','CREATE TABLE a(id INT)'); approve($f,$r);
+    $backup=new class($store) implements Backup {
+        public function __construct(private State $store) {}
+        public function create(string $target,string $migration):string {
+            $this->store->db->exec('UPDATE factors SET enabled=0');
+            return hash('sha256','synthetic backup');
+        }
+    };
+    check($manager->runNext($backup, static fn(string $actor):bool=>true)['error']==='approval_revoked' && !$target->executed,'Revalidate approval again after backup');
+
+    $gateDirectory=sys_get_temp_dir().'/tito-db-test-'.bin2hex(random_bytes(8));$temporary[]=$gateDirectory;
+    $gate=new MaintenanceGate($gateDirectory,'/ops/db');
+    check($gate->withShared(fn()=>true),'Normal writer enters maintenance gate');
+    check($gate->withShared(fn()=>!$gate->set(true)),'Worker waits for in-flight requests to drain');
+    check($gate->set(true),'Worker pauses after requests drain');
+    problem('database_under_maintenance',fn()=>$gate->withShared(fn()=>true));
+    unset($gate);
+    $gate=new MaintenanceGate($gateDirectory,'/ops/db');
+    problem('database_under_maintenance',fn()=>$gate->withShared(fn()=>true));
+    check($gate->set(false) && $gate->withShared(fn()=>true),'Flag survives worker termination until explicit resume');
+
+    $f = fixture(); [,, $target,$manager] = $f;
+    $app = AppFactory::create();
+    (new Api($manager,$target,fn($request)=>$request->getAttribute('actor'),['owner:1']))->register($app);
+    $requests = new ServerRequestFactory();
+    $call = static function(string $path, string $method='GET', ?string $body=null, ?string $actor='owner:1', bool $auth=true, string $scheme='https') use($app,$requests) {
+        $req=$requests->createServerRequest($method,$scheme.'://example.invalid/ops/db/'.$path)->withAttribute('actor',$actor);
+        if($auth) $req=$req->withHeader('Authorization','Bearer synthetic-session-token');
+        if($body!==null) { $req=$req->withHeader('Content-Type','application/json'); $req->getBody()->write($body); }
+        return $app->handle($req);
+    };
+    check($call('database',auth:false)->getStatusCode()===401,'Missing session denied');
+    check($call('database',actor:'tenant-admin:1')->getStatusCode()===403,'Tenant admin is not system owner');
+    check($call('database',scheme:'http')->getStatusCode()===403,'HTTPS required');
+    $response=$call('database');
+    check($response->getStatusCode()===200 && $response->getHeaderLine('Cache-Control')==='no-store','Metadata authorized and private');
+    check($call('database?sql=DROP%20TABLE%20a')->getStatusCode()===422,'No query SQL');
+    check($call('migrations','POST','not json')->getStatusCode()===422,'Malformed JSON denied');
+    check($call('migrations','POST',json_encode(['filename'=>'001_http.sql','sql'=>'CREATE TABLE a(id INT)','database'=>'other']))->getStatusCode()===422,'Client cannot choose target');
+    $response=$call('migrations','POST',json_encode(['filename'=>'001_http.sql','sql'=>'CREATE TABLE a(id INT)']));
+    check($response->getStatusCode()===201 && !$target->executed,'HTTP upload only');
+    $app->add($gate->middleware(...));
+    $gate->set(true);
+    check($call('database')->getStatusCode()===200,'Owner diagnostics accessible while host paused');
+    $outside=$requests->createServerRequest('POST','https://example.invalid/sales');
+    check($app->handle($outside)->getStatusCode()===503,'Business routes blocked during maintenance');
+    $gate->set(false);
+    echo "PASS: $checks checks — SQL boundaries, OTP/replay/rate, owner/HTTPS, file/target binding, queue, backup gates, drift, partial failure and no retries.\n";
+} finally {
+    foreach ($temporary as $dir) {
+        foreach (glob($dir.'/*') as $file) { unlink($file); }
+        rmdir($dir);
+    }
+}
