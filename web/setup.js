@@ -29,7 +29,7 @@
   bind('diagnose',diagnose);
   bind('begin',async()=>{
     const data=await call('begin');if(data.state==='factor_already_enabled'){$('finish').disabled=false;message('El factor confirmado se conserva.');return;}
-    clearSecret();const qr=qrcode(0,'M');qr.addData(data.uri);qr.make();$('qr').innerHTML=qr.createSvgTag({cellSize:4,margin:4,scalable:true});$('manual-secret').value=data.manual_secret;enrollmentDeadline=data.enrollment_expires_at;$('enrollment').hidden=false;$('finish').disabled=true;message('Añade la cuenta y confirma su código ahora.');
+    clearSecret();const qr=qrcode(0,'M');qr.addData(data.uri);qr.make();$('qr').innerHTML=qr.createSvgTag({cellSize:4,margin:16,scalable:true});$('manual-secret').value=data.manual_secret;enrollmentDeadline=data.enrollment_expires_at;$('enrollment').hidden=false;$('finish').disabled=true;message('Añade la cuenta y confirma su código ahora.');
   });
   bind('confirm',async()=>{const code=$('code').value.trim();$('code').value='';if(!/^[0-9]{6}$/.test(code))throw new Error('Ingresa exactamente 6 dígitos.');const data=await call('confirm',{code});if(data.state==='factor_enabled'){clearSecret();$('finish').disabled=false;$('begin').disabled=true;message('Google Authenticator confirmado. Termina para cerrar el acceso.');}});
   bind('finish',async()=>{await call('finish');close();message('Configuración finalizada. Acceso temporal cerrado. El gestor sigue deshabilitado.');});

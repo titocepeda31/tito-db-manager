@@ -8,6 +8,7 @@ test('Asistente TOTP escritorio/móvil: autorización privada, QR local, confirm
  let requests=[],sequence=0,operation='enroll';
  const secret='JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'; // Synthetic browser-only fixture.
  const server=createServer(async(req,res)=>{
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   if(req.method==='GET'){
    const asset=req.url.split('/assets/')[1];
    if(asset&&['setup.js','setup.css','qr-generator.js'].includes(asset)){
@@ -30,7 +31,7 @@ test('Asistente TOTP escritorio/móvil: autorización privada, QR local, confirm
  const browser=await chromium.launch({headless:true});
  try{
   for(operation of ['enroll','rotate'])for(const width of [1366,390]){
-   requests=[];const page=await browser.newPage({viewport:{width,height:950}});const urls=[];page.on('request',r=>urls.push(r.url()));
+   requests=[];const page=await browser.newPage({viewport:{width,height:950}});const urls=[];await page.addInitScript(()=>{window.setupCspViolations=[];document.addEventListener('securitypolicyviolation',e=>window.setupCspViolations.push(e.violatedDirective));});page.on('request',r=>urls.push(r.url()));
    await page.goto(origin+'/ops/db/setup');
    await page.getByLabel('Identidad técnica').fill('tech:operator');await page.getByLabel('Token técnico').fill('dbm_'+'a'.repeat(64));await page.getByLabel('Operación').selectOption(operation);
    await page.getByRole('button',{name:'Preparar autorización temporal'}).click();
@@ -39,12 +40,12 @@ test('Asistente TOTP escritorio/móvil: autorización privada, QR local, confirm
    await page.getByRole('button',{name:'Ya guardé el archivo: entrar'}).click();
    await page.getByText('php_web: ready',{exact:true}).waitFor();
    await page.getByRole('button',{name:'Mostrar QR y clave manual'}).click();
-   await page.locator('#qr svg').waitFor();assert.equal(await page.getByLabel('Clave manual').inputValue(),secret);assert.equal((await page.locator('#qr svg').count()),1);
+   await page.locator('#qr svg').waitFor();assert.equal(await page.getByLabel('Clave manual').inputValue(),secret);assert.equal((await page.locator('#qr svg').count()),1);assert((await page.locator('#qr svg path').getAttribute('d')).startsWith('M16,16'),'Four-module quiet zone');
    await page.getByLabel('Código de 6 dígitos').fill('123456');await page.getByRole('button',{name:'Confirmar ahora'}).click();
    await page.getByText('Google Authenticator confirmado.',{exact:false}).waitFor();assert.equal(await page.getByLabel('Clave manual').inputValue(),'');assert.equal(await page.locator('#qr svg').count(),0);
    await page.getByRole('button',{name:'Terminar y cerrar acceso'}).click();await page.getByText('Configuración finalizada.',{exact:false}).waitFor();
    assert.equal(await page.getByLabel('Token técnico').inputValue(),'');assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
-   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.deepEqual(await page.evaluate(()=>window.setupCspViolations),[],'Works under production CSP');
    assert(urls.every(url=>url.startsWith(origin+'/')),'No remote QR or other requests');
    assert.deepEqual(requests.map(r=>r.action),['redeem','status','begin','confirm','finish']);assert(requests.slice(1).every(r=>r.headers['x-setup-csrf']));
    assert.equal(requests.filter(r=>r.action==='confirm').length,1);await page.close();
