@@ -1,3 +1,5 @@
+> Autenticación vigente: [identidades técnicas independientes](docs/technical-auth.md). Las instrucciones previas de sesión/propietario POS y actor `tito:` quedan sustituidas; requiere nuevo ZIP y enrolamiento técnico.
+
 # Tito DB Manager
 
 ## Entrega para hosting sin Terminal y política por entorno

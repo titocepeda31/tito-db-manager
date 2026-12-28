@@ -1,3 +1,5 @@
+> Autenticación vigente: [identidades técnicas independientes](technical-auth.md). Las instrucciones previas de sesión/propietario POS y actor `tito:` quedan sustituidas; requiere nuevo ZIP y enrolamiento técnico.
+
 # Instalación privada en cPanel sin Terminal
 
 El ZIP se construye en GitHub Actions con `composer.lock`, dependencias de ejecución y licencias. No contiene configuración real, claves, respaldos ni datos. No instala ni activa nada automáticamente.
