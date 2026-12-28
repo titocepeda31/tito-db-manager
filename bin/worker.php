@@ -8,6 +8,7 @@ use TitoLabs\DbManager\{Problem,Runtime};
 
 try {
     $runtime = Runtime::load();
+    \TitoLabs\DbManager\SetupDiagnostics::cliReceipt($runtime);
     $lockPath=$runtime->config['state_dir'].'/worker.lock';
     if(is_link($lockPath)) { throw new Problem('private_lock_required'); }
     $lock=fopen($lockPath,'c+');

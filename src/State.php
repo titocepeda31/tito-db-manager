@@ -45,6 +45,13 @@ final class State
         $this->db->exec('CREATE TABLE IF NOT EXISTS audit (
             id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
             actor TEXT NOT NULL, event TEXT NOT NULL, migration TEXT)');
+        $this->db->exec('CREATE TABLE IF NOT EXISTS setup_sessions (
+            grant_id TEXT PRIMARY KEY, actor TEXT NOT NULL, session_hash TEXT NOT NULL,
+            csrf_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, operation TEXT NOT NULL,
+            completed INTEGER NOT NULL DEFAULT 0, pending_box TEXT, pending_expires_at INTEGER,
+            started INTEGER NOT NULL DEFAULT 0)');
+        $this->db->exec('CREATE TABLE IF NOT EXISTS setup_attempts (bucket TEXT PRIMARY KEY, failures INTEGER NOT NULL, since INTEGER NOT NULL)');
+        $this->db->exec('CREATE TABLE IF NOT EXISTS runtime_checks (name TEXT PRIMARY KEY, at INTEGER NOT NULL, detail TEXT NOT NULL)');
         $this->atomic(function():void{
             $columns=$this->db->query('PRAGMA table_info(migrations)')->fetchAll(PDO::FETCH_ASSOC);
             if(!in_array('approval_policy',array_column($columns,'name'),true))$this->db->exec('ALTER TABLE migrations ADD COLUMN approval_policy TEXT');
