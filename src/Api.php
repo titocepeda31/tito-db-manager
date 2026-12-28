@@ -7,7 +7,7 @@ use Psr\Http\Message\ServerRequestInterface;
 use Slim\App;
 use Throwable;
 
-/** Host verifies the bearer session; private allowlist grants server-wide authority. */
+/** Trusted Runtime verifies technical credentials; private allowlist grants global authority. */
 final class Api
 {
     private \Closure $authenticate;

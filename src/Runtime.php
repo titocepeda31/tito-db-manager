@@ -5,15 +5,19 @@ namespace TitoLabs\DbManager;
 /** Private bootstrap shared by the HTTP adapter and CLI; no environment from HTTP inputs. */
 final class Runtime
 {
+    public readonly array $config;
+    public readonly TechnicalAccess $access;
     public readonly State $state;
     public readonly SecondFactor $factor;
     public readonly MysqlTarget $target;
     public readonly Manager $manager;
     public readonly Backup $backup;
 
-    public function __construct(public readonly array $config)
+    public function __construct(array $config)
     {
         $policy=ApprovalPolicy::fromConfig($config);
+        $this->access=new TechnicalAccess($config['technical_principals']??[]);
+        $this->config=['allowed_actors'=>$this->access->actors()]+$config;
         $root = realpath($config['public_root'] ?? '');
         if (!$root) {
             throw new Problem('public_root_required', 503);
@@ -58,13 +62,11 @@ final class Runtime
 
     public function api(): Api
     {
-        return new Api($this->manager, $this->target, $this->config['authenticate'], $this->config['allowed_actors']);
+        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors());
     }
 
     public function canExecute(string $actor): bool
     {
-        return in_array($actor, $this->config['allowed_actors'], true)
-            && is_callable($this->config['can_execute'] ?? null)
-            && ($this->config['can_execute'])($actor) === true;
+        return $this->access->canExecute($actor);
     }
 }

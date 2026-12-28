@@ -207,6 +207,25 @@ try {
     check($gate->set(false) && $gate->withShared(fn()=>true),'Flag survives worker termination until explicit resume');
 
     $f = fixture(); [,, $target,$manager] = $f;
+    $technicalToken='dbm_'.str_repeat('a',64);
+    $technicalRecord=['token_sha256'=>hash('sha256',$technicalToken),'active'=>true,'expires_at'=>time()+3600];
+    $technical=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>$technicalRecord]);
+    $technicalApp=AppFactory::create();
+    (new Api($manager,$target,$technical->authenticate(...),$technical->actors()))->register($technicalApp);
+    $technicalCall=static function(string $token,string $path='database',string $method='GET',?array $body=null)use($technicalApp){
+        $req=(new ServerRequestFactory())->createServerRequest($method,'https://example.invalid/ops/db/'.$path)->withHeader('Authorization','Bearer '.$token)->withAttribute('actor','tech:agent');
+        if($body!==null){$req=$req->withHeader('Content-Type','application/json');$req->getBody()->write(json_encode($body));}
+        return $technicalApp->handle($req);
+    };
+    check($technicalCall('pos-session-token')->getStatusCode()===401,'POS session never authenticates technical API');
+    foreach(['database','tables','tables/example','migrations'] as $path)check($technicalCall($technicalToken,$path)->getStatusCode()===200,'Technical metadata/history API');
+    $technicalUpload=$technicalCall($technicalToken,'migrations','POST',['filename'=>'technical.sql','sql'=>'CREATE TABLE technical_fixture(id INT)']);
+    check($technicalUpload->getStatusCode()===201,'Technical upload API');
+    $technicalId=json_decode((string)$technicalUpload->getBody(),true)['id'];
+    check($technicalCall($technicalToken,'migrations/'.$technicalId.'/review','POST',[])->getStatusCode()===200,'Technical review API');
+    check($technicalCall($technicalToken,'migrations/'.$technicalId.'/approve','POST',['sha256'=>str_repeat('a',64),'schema_sha256'=>$target->schemaHash(),'code'=>'000000','confirm'=>'APPLY'])->getStatusCode()!==202,'Technical bearer alone cannot bypass hash/TOTP');
+    $revoked=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>array_replace($technicalRecord,['active'=>false])]);
+    check(!$revoked->canExecute('tech:agent'),'Worker rejects revoked technical identity');
     $app = AppFactory::create();
     (new Api($manager,$target,fn($request)=>$request->getAttribute('actor'),['owner:1']))->register($app);
     $requests = new ServerRequestFactory();

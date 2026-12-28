@@ -1,0 +1,32 @@
+# Autenticación técnica independiente
+
+Runtime exige `technical_principals` privado y rechaza configuraciones antiguas con solo callbacks/sesiones. No consulta usuarios, roles ni empresas del POS. Cada identidad tiene autoridad técnica global sobre la instalación, no sobre una empresa. Dar credenciales solo a operadores/asistentes de confianza.
+
+```php
+// Dentro del config privado, nunca en Git ni en parámetros HTTP:
+ 'technical_principals' => [
+   'tech:automation' => [
+      'token_sha256' => 'REEMPLAZAR_POR_SHA256_DEL_TOKEN_COMPLETO',
+      'expires_at' => 0, // REEMPLAZAR por Unix timestamp futuro, entero.
+      'active' => true,
+   ],
+ ],
+```
+
+La plantilla es deliberadamente inválida. Generar un token nuevo `dbm_` seguido de `bin2hex(random_bytes(32))` mediante PHP CLI privado (o Cron de preparación). Calcular `hash('sha256', $token)` sobre el token completo. Escribir el token original solo en un archivo privado0600, fuera de la raíz pública; no imprimirlo en stdout/email/logs. Entregarlo por un canal privado al operador y eliminar el archivo y Cron temporal. Guardar únicamente el hash en config.php0600. No utilizar contraseñas, JWT, IDs ni secretos del POS. Cada identidad tiene un hash distinto y vencimiento explícito; no hay endpoint de emisión ni configuración por HTTP.
+
+Enviar `Authorization: Bearer <token técnico>` exclusivamente por HTTPS a `/ops/db/database`, `/ops/db/tables`, `/ops/db/tables/{tabla}`, `/ops/db/migrations` y sus operaciones review/approve. El contrato JSON y límites del motor no cambian. Nunca enviar secretos en URL, GitHub, Notion ni conversación. El cliente debe proteger su credencial; no se instala en el frontend comercial. No existe acceso anónimo ni consulta de registros mediante estas rutas.
+
+Revocar poniendo `active=false` o eliminando la identidad. Rotar reemplazando su hash y vencimiento; el token anterior deja de autenticar. Usar procesos PHP por petición/Cron o reiniciar procesos persistentes al cambiar config, para que se relea. El worker vuelve a validar identidad activa y vencimiento antes y después del respaldo. La rotación no cancela por sí sola una aprobación existente del mismo actor: para cancelarla revocar/desactivar actor o factor antes de ejecutar y comprobar el estado. No reutilizar IDs técnicos para personas distintas.
+
+En producción se conserva TOTP obligatorio y enrolamiento CLI privado, con actor `tech:automation`. No transferir factores de antiguos actores `tito:EMPRESA:USUARIO`: enrolar de nuevo. Las colas antiguas no adquieren permiso por coincidencia de estructura; los actores POS ya no son autorizados. Conservar ledger, clave cifradora, auditoría y respaldos; no borrar mantenimiento tras un fallo para forzar reintento.
+
+## Instalación y transición
+
+1. Mantener gestor deshabilitado y worker detenido; revisar colas/mantenimiento antes de cambiar identidad.
+2. Instalar nuevo ZIP/manifest del commit revisado en carpeta privada nueva. El artefacto 0401ff218122 es anterior a esta corrección y no basta.
+3. En el adaptador Tito usar `db_manager_principals` con el mismo formato; ya no `db_manager_owners`. El resto del config/DB privado, protocolo de mantenimiento y respaldos se reutiliza.
+4. Diagnosticar configuración aún deshabilitada mediante hosting.php check. Enrolar cada actor técnico con hosting.php provision/enable; nunca setup HTTP.
+5. Validar token válido/incorrecto/revocado/vencido, rechazo de sesión POS, metadatos, SQL sintético, TOTP y restauración en instancia aislada. La activación y migraciones productivas requieren autorización aparte.
+
+No hay migración MySQL ni cambio en tablas de usuarios. El paquete conserva panel genérico para herramientas técnicas independientes; no se monta en el menú comercial del POS. Los callbacks de autenticación del motor Api usados en pruebas son un punto de composición de código de confianza; Runtime público exige siempre TechnicalAccess.
