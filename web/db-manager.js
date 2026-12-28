@@ -17,6 +17,7 @@ export function mountDbManager(root, { request, prefix = '/ops/db' }) {
     node('p', 'Revisa la estructura y aplica migraciones autorizadas. Subir un archivo todavía no modifica la base de datos.'));
   const message = node('p', '', { className: 'dbm-message', role: 'status' });
   const status = node('p', 'Comprobando conexión…');
+  const policyStatus=node('p','');
   const refresh = node('button', 'Actualizar', { type: 'button' });
   const columns = node('div', null, { className: 'dbm-columns' });
   const schema = node('section');
@@ -46,7 +47,7 @@ export function mountDbManager(root, { request, prefix = '/ops/db' }) {
   form.append(confirmLabel, codeLabel, approve);
   review.append(title, metadata, source, renew, warning, form);
   columns.append(schema, migrations);
-  panel.append(heading, status, refresh, message, columns, review);
+  panel.append(heading, status, policyStatus, refresh, message, columns, review);
   root.replaceChildren(panel);
 
   const errors = {
@@ -110,6 +111,9 @@ export function mountDbManager(root, { request, prefix = '/ops/db' }) {
   }
   async function reload() {
     const result = await call('/database');
+    const required=result.approval?.require_totp!==false;
+    codeLabel.hidden=!required;code.required=required;code.disabled=!required;code.value='';
+    policyStatus.textContent=required?'Autorización del archivo con Google Authenticator.':'Entorno aislado: autorización autenticada del archivo sin TOTP.';
     status.textContent = result.available ? 'Base de datos accesible · Solo estructura en las consultas' : 'Base de datos no disponible';
     await loadTables();
     await loadMigrations();

@@ -5,14 +5,19 @@ namespace TitoLabs\DbManager;
 /** Private bootstrap shared by the HTTP adapter and CLI; no environment from HTTP inputs. */
 final class Runtime
 {
+    public readonly array $config;
+    public readonly TechnicalAccess $access;
     public readonly State $state;
     public readonly SecondFactor $factor;
     public readonly MysqlTarget $target;
     public readonly Manager $manager;
     public readonly Backup $backup;
 
-    public function __construct(public readonly array $config)
+    public function __construct(array $config)
     {
+        $policy=ApprovalPolicy::fromConfig($config);
+        $this->access=new TechnicalAccess($config['technical_principals']??[]);
+        $this->config=['allowed_actors'=>$this->access->actors()]+$config;
         $root = realpath($config['public_root'] ?? '');
         if (!$root) {
             throw new Problem('public_root_required', 503);
@@ -26,7 +31,7 @@ final class Runtime
         $this->factor = new SecondFactor($this->state, $key);
         $connection = ConnectionFactory::mysql($config['db']);
         $this->target = new MysqlTarget($connection, $config['installation_id']);
-        $this->manager = new Manager($this->state, $this->target, new SqlPlan(), $this->factor);
+        $this->manager = new Manager($this->state, $this->target, new SqlPlan(), $this->factor,$policy);
         $this->backup = $config['backup'] ?? new MySqlDumpBackup($connection, $this->target->identity(),
             $config['dump_binary'], $config['backup_dir'], $config['db']);
     }
@@ -34,6 +39,12 @@ final class Runtime
     public static function load(): self
     {
         $path = getenv('TITO_DB_MANAGER_CONFIG');
+        return self::fromFile(is_string($path)?$path:'');
+    }
+
+    /** Local CLI or trusted host code only; never an HTTP-supplied filename. */
+    public static function fromFile(string $path):self
+    {
         if (!$path || !str_starts_with($path, '/') || !is_file($path) || is_link($path)) {
             throw new Problem('private_config_required', 503);
         }
@@ -51,13 +62,11 @@ final class Runtime
 
     public function api(): Api
     {
-        return new Api($this->manager, $this->target, $this->config['authenticate'], $this->config['allowed_actors']);
+        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors());
     }
 
     public function canExecute(string $actor): bool
     {
-        return in_array($actor, $this->config['allowed_actors'], true)
-            && is_callable($this->config['can_execute'] ?? null)
-            && ($this->config['can_execute'])($actor) === true;
+        return $this->access->canExecute($actor);
     }
 }

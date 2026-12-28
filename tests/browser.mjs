@@ -16,7 +16,7 @@ test('Panel desktop/móvil: estructura, carga sin ejecución, revisión, confirm
       window.calls=[]; window.rows=[]; window.approveCount=0;
       const request=async(path,options={})=>{
         window.calls.push({path,...options});
-        if(path.endsWith('/database'))return {available:true};
+        if(path.endsWith('/database'))return {available:true,approval:{environment:new URL(location.href).searchParams.has('no_totp')?'staging':'production',require_totp:!new URL(location.href).searchParams.has('no_totp')}};
         if(path.endsWith('/tables'))return {tables:[{name:'example'}],next_after:null};
         if(path.endsWith('/tables/example'))return {columns:[{name:'id',type:'int'}]};
         if(path.endsWith('/migrations')&&options.method==='POST'){
@@ -34,9 +34,9 @@ test('Panel desktop/móvil: estructura, carga sin ejecución, revisión, confirm
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const width of [1366, 390]) {
+    for (const required of [true,false]) for (const width of [1366, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await page.goto(`http://127.0.0.1:${server.address().port}`);
+      await page.goto(`http://127.0.0.1:${server.address().port}/${required?"":"?no_totp=1"}`);
       await page.getByText('Base de datos accesible', { exact: false }).waitFor();
       await page.getByRole('button', { name: 'example', exact: true }).click();
       await page.getByText('"type": "int"', { exact: false }).waitFor();
@@ -50,12 +50,13 @@ test('Panel desktop/móvil: estructura, carga sin ejecución, revisión, confirm
       await page.getByRole('button',{name:'Autorizar y ejecutar'}).click();
       assert.equal(await page.evaluate(()=>approveCount),0);
       await page.getByRole('checkbox').check();
-      await page.getByLabel('Código de Google Authenticator').fill('123456');
+      if(required)await page.getByLabel('Código de Google Authenticator').fill('123456');
+      else assert.equal(await page.getByLabel('Código de Google Authenticator').isVisible(),false);
       await page.getByRole('button',{name:'Autorizar y ejecutar'}).dblclick();
       await page.getByText('Autorizada.',{exact:false}).waitFor();
       assert.equal(await page.evaluate(()=>approveCount),1);
       const approval=await page.evaluate(()=>calls.find(c=>c.path.endsWith('/approve')));
-      assert.equal(approval.body.code,'123456');
+      assert.equal(approval.body.code,required?'123456':'');
       assert.equal(approval.body.sha256,'b'.repeat(64));
       assert.equal(await page.getByLabel('Código de Google Authenticator').inputValue(),'');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);

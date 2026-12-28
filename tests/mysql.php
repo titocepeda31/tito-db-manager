@@ -5,7 +5,7 @@ if (getenv('QA_DISPOSABLE_DATABASE') !== '1') { fwrite(STDERR,"Disposable QA ser
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 use OTPHP\TOTP;
-use TitoLabs\DbManager\{ConnectionFactory,Manager,MysqlTarget,MySqlDumpBackup,Problem,SecondFactor,SqlPlan,State};
+use TitoLabs\DbManager\{ApprovalPolicy,ConnectionFactory,Manager,MysqlTarget,MySqlDumpBackup,Problem,SecondFactor,SqlPlan,State};
 
 $checks=0;
 function expect(bool $ok,string $message):void { global $checks;if(!$ok)throw new RuntimeException($message);$checks++; }
@@ -80,6 +80,13 @@ try {
     $rootTarget=new MysqlTarget(ConnectionFactory::mysql($parameters+['dbname'=>$database]),'synthetic-installation-0001');
     try { $rootTarget->exclusive(fn()=>null);throw new RuntimeException('Global database account accepted'); }
     catch(Problem $e) { expect($e->reason==='database_scoped_account_required','Global/root grants rejected'); }
+    $isolatedStore=new State($temporary.'/isolated-policy');
+    $isolatedFactor=new SecondFactor($isolatedStore,random_bytes(32));
+    $isolated=new Manager($isolatedStore,$target,new SqlPlan(),$isolatedFactor,new ApprovalPolicy('staging',false,true));
+    $r=$isolated->upload('owner','003_isolated.sql','CREATE TABLE policy_native(id INT) ENGINE=InnoDB');
+    $isolated->approve('owner',$r['id'],$r['sha256'],$r['schema_hash'],'');
+    expect($isolated->runNext($backup,fn()=>true)['state']==='succeeded','Real scoped DB/backup in isolated no-TOTP mode');
+    expect((int)$connection->fetchOne("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='policy_native'")===1,'Isolated migration actually applied in QA');
     echo "PASS MariaDB: $checks checks — real scoped grants, lock, metadata, single statements, private dump+restore, application and partial failure.\n";
 } finally {
     if($restoreCreated)$root->executeStatement("DROP DATABASE `$restored`");
