@@ -1,0 +1,14 @@
+{
+  "file": "database/113_password_reset_tokens.sql",
+  "repository": "titocepeda31/tito_trazabilidad",
+  "pr": 96,
+  "commit": "a6a3bf44b86e73ac3ea263da59b0c66bdbe6cd55",
+  "sha256": "6461972ca43729f0369813ca51c1992014736a1a8368ccc61d5a5d3c8c8894e6",
+  "dependencies": [
+    "database/107_company_mail_settings.sql",
+    "baseline users.id and businesses.id types/keys"
+  ],
+  "execution_history": "unverified",
+  "approved_for_production": false,
+  "purpose": "password recovery; not required to install DB Manager"
+}

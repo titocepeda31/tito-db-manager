@@ -5,7 +5,7 @@ require dirname(__DIR__) . '/vendor/autoload.php';
 use OTPHP\TOTP;
 use Slim\Factory\AppFactory;
 use Slim\Psr7\Factory\ServerRequestFactory;
-use TitoLabs\DbManager\{Api,Backup,MaintenanceGate,Manager,Problem,SecondFactor,SqlPlan,State,Target};
+use TitoLabs\DbManager\{Api,ApprovalPolicy,Backup,HostingEnrollment,MaintenanceGate,Manager,Problem,SecondFactor,SqlPlan,State,Target};
 
 final class FakeTarget implements Target
 {
@@ -65,6 +65,39 @@ function approve(array $f, array $migration): void {
 }
 
 try {
+    foreach(['development','staging','production'] as $env)check(ApprovalPolicy::fromConfig(['environment'=>$env])->requireTotp,'TOTP default');
+    foreach([[],['environment'=>'unknown'],['environment'=>'production','require_totp'=>false],['environment'=>'staging','require_totp'=>false],['environment'=>'staging','require_totp'=>'false'],['environment'=>'staging','require_totp'=>null],['environment'=>'staging','isolated_environment'=>1]] as $bad){
+        try{ApprovalPolicy::fromConfig($bad);throw new RuntimeException('Unsafe policy accepted');}catch(Problem){$checks++;}
+    }
+    foreach(['development','staging'] as $env){
+        $f=fixture();[$store,$factor,$target]=$f;$store->db->exec('DELETE FROM factors');
+        $manager=new Manager($store,$target,new SqlPlan(),$factor,new ApprovalPolicy($env,false,true));
+        $row=$manager->upload('owner:1','001_policy.sql','CREATE TABLE a(id INT)');
+        problem('migration_not_pending_or_changed',fn()=>$manager->approve('owner:1',$row['id'],str_repeat('0',64),$row['schema_hash'],''));
+        $manager->approve('owner:1',$row['id'],$row['sha256'],$row['schema_hash'],'');
+        check($store->migration($row['id'])['factor_version']===null,'No fabricated TOTP proof');
+        check($manager->runNext(new FakeBackup(),fn()=>true)['state']==='succeeded','Isolated policy without TOTP');
+        check((int)$store->db->query("SELECT COUNT(*) FROM audit WHERE event='approved_without_totp_".$env."'")->fetchColumn()===1,'Policy audited');
+    }
+    $f=fixture();[$store,$factor,$target]=$f;
+    $manager=new Manager($store,$target,new SqlPlan(),$factor,new ApprovalPolicy('staging',false,true));
+    $row=$manager->upload('owner:1','001_changed.sql','CREATE TABLE a(id INT)');$manager->approve('owner:1',$row['id'],$row['sha256'],$row['schema_hash'],'');
+    $production=new Manager($store,$target,new SqlPlan(),$factor);
+    check($production->runNext(new FakeBackup(),fn()=>true)['error']==='approval_policy_changed'&&!$target->executed,'Policy change revokes queue');
+    $f=fixture();[$store,$factor]=$f;$store->db->exec('DELETE FROM factors');$dir=$temporary[array_key_last($temporary)];
+    $setup=new HostingEnrollment($store,$factor,['owner:1'],$dir);$result=$setup->provision('owner:1');
+    check(!str_contains(json_encode($result),'otpauth'),'Provision response excludes secret');
+    check($setup->provision('owner:1')===$result,'Cron idempotency');
+    problem('system_owner_required',fn()=>$setup->provision('other'));
+    $artifact=$dir.'/setup/'.$result['enrollment_file'];$input=$dir.'/setup/'.$result['confirmation_file'];
+    $secret=json_decode(file_get_contents($artifact),true)['manual_secret'];
+    check((fileperms($artifact)&0777)===0600,'Enrolment file private');
+    file_put_contents($input,json_encode(['code'=>TOTP::create($secret)->now()]));
+    check($setup->enable('owner:1')['state']==='factor_enabled'&&!file_exists($artifact)&&!file_exists($input),'Private confirmation consumes files');
+    check($setup->enable('owner:1')['state']==='already_enabled','Enable idempotency');
+    $setup->revoke('owner:1');$setup->provision('owner:1');file_put_contents($input,'{"code":"000000"}');touch($input,time()-120);
+    problem('fresh_private_confirmation_required',fn()=>$setup->enable('owner:1'));
+    check(!file_exists($input),'Stale code not retried');
     $parser = new SqlPlan();
     $sql = "-- header\nCREATE TABLE example (id INT, note VARCHAR(30));\nINSERT INTO example VALUES (1,'a;b'); /* ignored ; */";
     check(count($parser->parse($sql)) === 2, 'Semicolons inside strings/comments must not split statements');
@@ -199,10 +232,34 @@ try {
     $outside=$requests->createServerRequest('POST','https://example.invalid/sales');
     check($app->handle($outside)->getStatusCode()===503,'Business routes blocked during maintenance');
     $gate->set(false);
+    foreach([true,false] as $required){
+        $f=fixture();[$store,$factor,$target]=$f;
+        $mgr=new Manager($store,$target,new SqlPlan(),$factor,new ApprovalPolicy($required?'production':'staging',$required,!$required));
+        $papp=AppFactory::create();(new Api($mgr,$target,fn($r)=>$r->getAttribute('actor'),['owner:1']))->register($papp);
+        $pcall=static function(string $path,string $method='GET',?array $body=null,string $actor='owner:1',bool $auth=true)use($papp,$requests){
+            $r=$requests->createServerRequest($method,'https://example.invalid/ops/db/'.$path)->withAttribute('actor',$actor);
+            if($auth)$r=$r->withHeader('Authorization','Bearer synthetic-policy-session');
+            if($body!==null){$r=$r->withHeader('Content-Type','application/json');$r->getBody()->write(json_encode($body));}
+            return $papp->handle($r);
+        };
+        check($pcall('database',auth:false)->getStatusCode()===401,'Session still required');
+        check($pcall('database',actor:'tenant-admin:2')->getStatusCode()===403,'Explicit owner still required');
+        $meta=json_decode((string)$pcall('database')->getBody(),true);check($meta['approval']['require_totp']===$required,'Server policy metadata');
+        $r=json_decode((string)$pcall('migrations','POST',['filename'=>'001_http_policy.sql','sql'=>'CREATE TABLE a(id INT)'])->getBody(),true);
+        $body=['sha256'=>$r['sha256'],'schema_sha256'=>$r['schema_hash'],'confirm'=>'APPLY'];
+        check($pcall('migrations/'.$r['id'].'/approve','POST',$body+['require_totp'=>false])->getStatusCode()===422,'Client override rejected');
+        check($pcall('migrations/'.$r['id'].'/approve','POST',$body)->getStatusCode()===($required?422:202),'Code omitted only by isolated policy');
+        check(!$target->executed,'HTTP never executes migrations');
+    }
+    $f=fixture();[$store,$factor,$target]=$f;$r=$f[3]->upload('owner:1','001_legacy.sql','CREATE TABLE a(id INT)');approve($f,$r);
+    $store->db->exec('ALTER TABLE migrations DROP COLUMN approval_policy');$upgraded=new State($temporary[array_key_last($temporary)]);
+    check($upgraded->migration($r['id'])['approval_policy']===null,'SQLite upgrade preserves old jobs');
+    check((new Manager($upgraded,$target,new SqlPlan(),$factor))->runNext(new FakeBackup(),fn()=>true)['error']==='approval_policy_changed'&&!$target->executed,'Legacy queue not silently trusted');
     echo "PASS: $checks checks — SQL boundaries, OTP/replay/rate, owner/HTTPS, file/target binding, queue, backup gates, drift, partial failure and no retries.\n";
 } finally {
     foreach ($temporary as $dir) {
-        foreach (glob($dir.'/*') as $file) { unlink($file); }
+        $it=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::CHILD_FIRST);
+        foreach($it as $file){$file->isDir()&&!$file->isLink()?rmdir($file->getPathname()):unlink($file->getPathname());}
         rmdir($dir);
     }
 }

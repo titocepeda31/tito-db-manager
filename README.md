@@ -1,5 +1,13 @@
 # Tito DB Manager
 
+## Entrega para hosting sin Terminal y política por entorno
+
+[Instalación por ZIP, File Manager y Cron Jobs](docs/cpanel-installation.md). Actions construye un runtime con vendor desde composer.lock, manifest y SHA256; publicar código no instala ni habilita el hosting.
+
+La configuración privada debe declarar `environment` como `development`, `staging` o `production`. `require_totp` es booleano estricto y true por defecto; producción no permite false. Solo desarrollo/staging realmente aislados pueden omitirlo con `isolated_environment=true`. El cliente no puede cambiar estos valores. Se mantienen autorización de propietario, sesión, revisión exacta, backup, gate y auditoría; la cola queda vinculada a la política.
+
+`bin/hosting.php` proporciona diagnóstico y enrolamiento local por Cron. No es una ruta HTTP y no imprime la semilla: la entrega en un archivo privado temporal para el administrador. El worker sigue siendo CLI. Ver la guía antes de programar tareas.
+
 Módulo PHP independiente para cargar un archivo SQL desde una aplicación, revisar su contenido y autorizar su ejecución con Google Authenticator. También consulta tablas, columnas, índices y relaciones de la BD configurada, sin devolver registros en esos endpoints.
 
 **Estado: primera versión para integración y QA; deshabilitada por defecto.** Publicar este repositorio no despliega ni habilita acceso a ninguna base real. No contiene credenciales, datos de clientes ni respaldos. Los ejemplos de autenticación/mantenimiento fallan cerrados hasta conectarlos al anfitrión.

@@ -5,3 +5,5 @@
 *.sqlite*
 *.log
 *.sql.gz
+/dist/
+__pycache__/
