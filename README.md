@@ -1,3 +1,5 @@
+> Configuración vigente (#3): [asistente técnico protegido sin Cron temporales](docs/setup-wizard.md). Sustituye las instrucciones históricas de enrolamiento/confirmación por Cron. Reutiliza instalación y motor; un único service permanente registra CLI y delega al worker existente.
+
 > Autenticación vigente: [identidades técnicas independientes](docs/technical-auth.md). Las instrucciones previas de sesión/propietario POS y actor `tito:` quedan sustituidas; requiere nuevo ZIP y enrolamiento técnico.
 
 # Tito DB Manager

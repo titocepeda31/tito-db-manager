@@ -14,6 +14,31 @@ final class SecondFactor
         }
     }
 
+    /** Internal wizard primitive: never register directly as an anonymous endpoint. */
+    public function candidate(string $actor):array
+    {
+        $secret=\ParagonIE\ConstantTime\Base32::encodeUpper(random_bytes(20));
+        $otp=TOTP::create($secret);$otp->setLabel(str_replace(':','-',$actor));$otp->setIssuer('Tito DB Manager');
+        $nonce=random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+        return ['box'=>base64_encode($nonce.sodium_crypto_secretbox($secret,$nonce,$this->key)),
+            'uri'=>$otp->getProvisioningUri(),'manual_secret'=>$secret];
+    }
+
+    public function candidateMatches(string $box,string $code):bool
+    {
+        $raw=base64_decode($box,true);
+        $secret=is_string($raw)&&strlen($raw)>40?sodium_crypto_secretbox_open(substr($raw,24),substr($raw,0,24),$this->key):false;
+        return is_string($secret)&&preg_match('/^[0-9]{6}$/D',$code)===1&&TOTP::create($secret)->verify($code,time(),0);
+    }
+
+    /** Caller holds the private store transaction and has verified the candidate. */
+    public function installCandidate(string $actor,string $box):void
+    {
+        $this->state->db->prepare('INSERT INTO factors(actor,box,enabled,last_step) VALUES(?,?,1,?) ON CONFLICT(actor) DO UPDATE SET box=excluded.box,enabled=1,last_step=excluded.last_step,failures=0,failure_since=0')
+            ->execute([$actor,$box,intdiv(time(),30)]);
+        $this->state->event($actor,'factor_enabled_by_setup');
+    }
+
     /** Local CLI only. Re-enrolment requires an explicit local revoke first. */
     public function provision(string $actor): string
     {

@@ -27,6 +27,7 @@ jobs:
       - run: composer audit --no-interaction
       - run: php tests/run.php
       - run: php tests/technical_access.php
+      - run: php tests/setup_wizard.php
       - run: php tests/migration_candidate.php
       - run: sudo apt-get update && sudo apt-get install -y mariadb-client
       - run: php tests/mysql.php

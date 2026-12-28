@@ -77,6 +77,22 @@ try {
     expect((int)$manager->detail($row['id'])['last_step']===1,'Partial DDL completion recorded');
     expect($manager->runNext($backup, static fn(string $actor):bool=>true)['processed']===0,'Failed SQL never automatically retries');
     expect((int)$connection->fetchOne('SELECT COUNT(*) FROM items')===1,'Unrelated fixture rows preserved');
+    mkdir($temporary.'/public',0700);
+    $setupConfig=['environment'=>'production','require_totp'=>true,'public_root'=>$temporary.'/public',
+      'state_dir'=>$temporary.'/state','backup_dir'=>$temporary.'/backups','dump_binary'=>getenv('QA_DUMP_BINARY')?:'/usr/bin/mysqldump',
+      'installation_id'=>'synthetic-installation-0001','key_base64'=>base64_encode(random_bytes(32)),
+      'technical_principals'=>['tech:qa'=>['token_sha256'=>hash('sha256','dbm_'.str_repeat('b',64)),'expires_at'=>time()+3600,'active'=>true]],
+      'operations_enabled'=>false,'db'=>$credentials];
+    $setupRuntime=new \TitoLabs\DbManager\Runtime($setupConfig);
+    $diagnostic=\TitoLabs\DbManager\SetupDiagnostics::web(static fn()=>$setupRuntime,$store);
+    expect($diagnostic['database_scope']==='single_schema_verified','Wizard validates live single-schema scope');
+    expect($diagnostic['backup_restore']==='not_certified_by_diagnostics_requires_isolated_restore_drill','Wizard never substitutes diagnostic for restore drill');
+    $setupFile=$temporary.'/service-config.php';file_put_contents($setupFile,"<?php return ".var_export($setupConfig,true).";\n");chmod($setupFile,0600);
+    $process=proc_open([PHP_BINARY,dirname(__DIR__).'/bin/hosting.php','service','--config='.$setupFile],
+      [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
+    fclose($pipes[0]);$serviceOutput=stream_get_contents($pipes[1]);$serviceError=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);
+    expect(proc_close($process)===0&&trim($serviceOutput)==='service_ready_operations_disabled','Single permanent service works while operations disabled');
+    expect((int)$store->db->query("SELECT COUNT(*) FROM runtime_checks WHERE name='cli'")->fetchColumn()===1,'CLI receipt delivered to wizard without temporary Cron');
     $rootTarget=new MysqlTarget(ConnectionFactory::mysql($parameters+['dbname'=>$database]),'synthetic-installation-0001');
     try { $rootTarget->exclusive(fn()=>null);throw new RuntimeException('Global database account accepted'); }
     catch(Problem $e) { expect($e->reason==='database_scoped_account_required','Global/root grants rejected'); }
