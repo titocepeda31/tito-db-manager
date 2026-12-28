@@ -53,7 +53,7 @@ final class Api
                 $status = 200;
                 if ($method === 'GET') {
                     $result = match (true) {
-                        $tail === 'database' => $api->target->overview(),
+                        $tail === 'database' => $api->target->overview()+['approval'=>$api->manager->approvalRequirements()],
                         $tail === 'tables' => $api->target->tables($api->cursor($request->getQueryParams()['after'] ?? '')),
                         str_starts_with($tail, 'tables/') => $api->target->table(substr($tail, 7)),
                         $tail === 'migrations' => $api->manager->listing(),
@@ -89,6 +89,7 @@ final class Api
                             $api->fields($body, []);
                             $result = $api->manager->review($actor, $m[1]);
                         } else {
+                            if(!array_key_exists('code',$body)&&!$api->manager->approvalRequirements()['require_totp'])$body['code']='';
                             $api->fields($body, ['sha256', 'schema_sha256', 'code', 'confirm']);
                             if ($body['confirm'] !== 'APPLY') {
                                 throw new Problem('explicit_confirmation_required');

@@ -7,12 +7,16 @@ use Throwable;
 
 final class Manager
 {
+    private ApprovalPolicy $policy;
     public function __construct(
         private State $store,
         private Target $target,
         private SqlPlan $planner,
         private SecondFactor $factor,
-    ) {}
+        ?ApprovalPolicy $policy=null,
+    ) {$this->policy=$policy??new ApprovalPolicy('production');}
+
+    public function approvalRequirements():array{return $this->policy->description();}
 
     public function upload(string $actor, string $filename, string $sql): array
     {
@@ -48,7 +52,7 @@ final class Manager
     public function detail(string $id): array
     {
         $r = $this->row($id);
-        unset($r['target'], $r['backup'], $r['factor_version']);
+        unset($r['target'], $r['backup'], $r['factor_version'],$r['approval_policy']);
         $r['plan'] = $this->planner->summary($r['sql']);
         return $r;
     }
@@ -92,16 +96,18 @@ final class Manager
             if ((int) $s->fetchColumn() !== 0) {
                 throw new Problem('unfinished_migration_requires_review', 409);
             }
-            if (!$this->factor->consume($actor, $code, time())) {
+            if ($this->policy->requireTotp && !$this->factor->consume($actor, $code, time())) {
                 $this->store->event($actor, 'factor_rejected', $id);
                 return 'invalid_or_reused_factor';
             }
-            $s = $this->store->db->prepare('SELECT box FROM factors WHERE actor=? AND enabled=1');
-            $s->execute([$actor]);
-            $version = hash('sha256', (string) $s->fetchColumn());
-            $this->store->db->prepare("UPDATE migrations SET state='queued',approver=?,approved_at=?,factor_version=? WHERE id=?")
-                ->execute([$actor, time(), $version, $id]);
-            $this->store->event($actor, 'approved', $id);
+            $version=null;
+            if($this->policy->requireTotp){
+                $s=$this->store->db->prepare('SELECT box FROM factors WHERE actor=? AND enabled=1');$s->execute([$actor]);
+                $version=hash('sha256',(string)$s->fetchColumn());
+            }
+            $this->store->db->prepare("UPDATE migrations SET state='queued',approver=?,approved_at=?,factor_version=?,approval_policy=? WHERE id=?")
+                ->execute([$actor,time(),$version,$this->policy->fingerprint(),$id]);
+            $this->store->event($actor,$this->policy->requireTotp?'approved':'approved_without_totp_'.$this->policy->environment,$id);
             return 'queued';
         });
         if ($result !== 'queued') {
@@ -177,11 +183,16 @@ final class Manager
 
     private function checkApproval(array $row, callable $authorize): void
     {
+        if(!is_string($row['approval_policy']??null)||!hash_equals($this->policy->fingerprint(),$row['approval_policy']))throw new Problem('approval_policy_changed');
+        if($authorize($row['approver'])!==true)throw new Problem('approval_revoked');
+        if(!$this->policy->requireTotp){
+            if($row['factor_version']!==null)throw new Problem('approval_policy_changed');
+            return;
+        }
         $s = $this->store->db->prepare('SELECT box FROM factors WHERE actor=? AND enabled=1');
         $s->execute([$row['approver']]);
         $box = $s->fetchColumn();
-        if (!is_string($box) || !hash_equals((string) $row['factor_version'], hash('sha256', $box))
-            || $authorize($row['approver']) !== true) {
+        if (!is_string($box) || !hash_equals((string) $row['factor_version'], hash('sha256', $box))) {
             throw new Problem('approval_revoked');
         }
     }

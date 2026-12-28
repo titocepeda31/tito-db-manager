@@ -45,6 +45,10 @@ final class State
         $this->db->exec('CREATE TABLE IF NOT EXISTS audit (
             id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
             actor TEXT NOT NULL, event TEXT NOT NULL, migration TEXT)');
+        $this->atomic(function():void{
+            $columns=$this->db->query('PRAGMA table_info(migrations)')->fetchAll(PDO::FETCH_ASSOC);
+            if(!in_array('approval_policy',array_column($columns,'name'),true))$this->db->exec('ALTER TABLE migrations ADD COLUMN approval_policy TEXT');
+        }); // Upgrade of PRIVATE SQLite only, not a business-DB migration.
     }
 
     public function atomic(callable $work): mixed

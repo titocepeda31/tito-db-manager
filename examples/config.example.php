@@ -2,6 +2,9 @@
 declare(strict_types=1);
 // Copy OUTSIDE public_html and Git, with mode0600. Read secrets from the host's private config.
 return [
+    'environment'=>'production',
+    'require_totp'=>true,
+    'isolated_environment'=>false,
     'public_root' => '/home/ACCOUNT/public_html',
     'state_dir' => '/home/ACCOUNT/private/db-manager/state',
     'backup_dir' => '/home/ACCOUNT/private/db-manager/backups',
