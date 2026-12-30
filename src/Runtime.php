@@ -16,7 +16,7 @@ final class Runtime
     public function __construct(array $config)
     {
         $policy=ApprovalPolicy::fromConfig($config);
-        $this->access=new TechnicalAccess($config['technical_principals']??[]);
+        $this->access=new TechnicalAccess($config['technical_principals']??[],$policy);
         $this->config=['allowed_actors'=>$this->access->operatorActors()]+$config;
         $root = realpath($config['public_root'] ?? '');
         if (!$root) {
@@ -62,11 +62,11 @@ final class Runtime
 
     public function api(): Api
     {
-        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors(), $this->access->allowsRequest(...), $this->access->canExecute(...));
+        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors(), $this->access->allowsRequest(...), $this->access->canExecute(...), $this->access->canApproveDevelopment(...));
     }
 
     public function canExecute(string $actor): bool
     {
-        return $this->access->canExecute($actor);
+        return $this->access->canExecuteMigration($actor);
     }
 }
