@@ -89,10 +89,27 @@ final class Manager
 
     public function approve(string $actor, string $id, string $sha, string $schema, string $code): array
     {
+        return $this->queue($actor,$id,$sha,$schema,$code,false);
+    }
+
+    /** Explicit delegated approval; never a production/operator TOTP substitute. */
+    public function approveDevelopment(string $actor,string $id,string $sha,string $schema):array
+    {
+        if ($this->policy->environment!=='development' || !$this->policy->isolated || $this->policy->requireTotp) {
+            throw new Problem('isolated_development_required',403);
+        }
+        return $this->queue($actor,$id,$sha,$schema,'',true);
+    }
+
+    private function queue(string $actor,string $id,string $sha,string $schema,string $code,bool $development):array
+    {
         $current = $this->target->schemaHash();
         // Invalid OTP attempts must survive transaction commit, including concurrent requests.
-        $result = $this->store->atomic(function () use ($actor, $id, $sha, $schema, $code, $current): string {
-            $r = $this->row($id);
+        $result = $this->store->atomic(function () use ($actor, $id, $sha, $schema, $code, $current, $development): string {
+            $r = $this->row($id,$development?$actor:null);
+            if ($development && !preg_match('/^[0-9]{3,4}_[a-z0-9_]{1,65}--[a-f0-9]{40}\.sql$/D',$r['filename'])) {
+                throw new Problem('versioned_migration_filename_required');
+            }
             if ($r['state'] !== 'pending' || !hash_equals($r['sha256'], $sha)) {
                 throw new Problem('migration_not_pending_or_changed', 409);
             }
@@ -115,7 +132,7 @@ final class Manager
             }
             $this->store->db->prepare("UPDATE migrations SET state='queued',approver=?,approved_at=?,factor_version=?,approval_policy=? WHERE id=?")
                 ->execute([$actor,time(),$version,$this->policy->fingerprint(),$id]);
-            $this->store->event($actor,$this->policy->requireTotp?'approved':'approved_without_totp_'.$this->policy->environment,$id);
+            $this->store->event($actor,$development?'approved_delegated_development':($this->policy->requireTotp?'approved':'approved_without_totp_'.$this->policy->environment),$id);
             return 'queued';
         });
         if ($result !== 'queued') {
