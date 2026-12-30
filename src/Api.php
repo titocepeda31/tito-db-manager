@@ -12,6 +12,7 @@ final class Api
 {
     private \Closure $authenticate;
     private ?\Closure $authorize;
+    private ?\Closure $operator;
 
     public function __construct(
         private Manager $manager,
@@ -19,13 +20,16 @@ final class Api
         callable $authenticate,
         private array $allowedActors,
         ?callable $authorize = null,
+        ?callable $operator = null,
     ) {
         $this->authenticate = \Closure::fromCallable($authenticate);
         $this->authorize = $authorize === null ? null : \Closure::fromCallable($authorize);
+        $this->operator = $operator === null ? null : \Closure::fromCallable($operator);
     }
 
     public function register(App $app, string $prefix = '/ops/db'): void
     {
+        (new ApprovalPanel())->register($app, $prefix);
         $api = $this;
         $app->map(['GET', 'POST'], $prefix . '[/{tail:.*}]', static function (ServerRequestInterface $request, ResponseInterface $response, array $args) use ($api): ResponseInterface {
             try {
@@ -47,6 +51,12 @@ final class Api
                 if ($api->authorize !== null && !($api->authorize)($actor, $method, $tail)) {
                     throw new Problem('technical_scope_forbidden', 403);
                 }
+                // Direct trusted legacy composition (no scope callback) retains operator behavior.
+                // Scoped composition without an explicit operator callback fails closed.
+                $restricted = $api->operator !== null ? !($api->operator)($actor) : $api->authorize !== null;
+                if ($restricted && ($tail==='migrations' && $method==='GET' || str_ends_with($tail,'/approve'))) {
+                    throw new Problem('technical_scope_forbidden',403);
+                }
                 if ($request->getQueryParams()) {
                     $allowed = $method === 'GET' && $tail === 'tables' ? ['after'] : [];
                     if (array_diff(array_keys($request->getQueryParams()), $allowed)) {
@@ -63,7 +73,7 @@ final class Api
                         $tail === 'tables' => $api->target->tables($api->cursor($request->getQueryParams()['after'] ?? '')),
                         str_starts_with($tail, 'tables/') => $api->target->table(substr($tail, 7)),
                         $tail === 'migrations' => $api->manager->listing(),
-                        (bool) preg_match('/^migrations\/[a-f0-9]{32}$/D', $tail) => $api->manager->detail(substr($tail, 11)),
+                        (bool) preg_match('/^migrations\/[a-f0-9]{32}$/D', $tail) => $api->manager->detail(substr($tail, 11), $restricted ? $actor : null),
                         default => throw new Problem('route_not_found', 404),
                     };
                 } else {
@@ -88,12 +98,12 @@ final class Api
                     }
                     if ($tail === 'migrations') {
                         $api->fields($body, ['filename', 'sql']);
-                        $result = $api->manager->upload($actor, $body['filename'], $body['sql']);
+                        $result = $api->manager->upload($actor, $body['filename'], $body['sql'], $restricted);
                         $status = 201;
                     } elseif (preg_match('/^migrations\/([a-f0-9]{32})\/(approve|review)$/D', $tail, $m)) {
                         if ($m[2] === 'review') {
                             $api->fields($body, []);
-                            $result = $api->manager->review($actor, $m[1]);
+                            $result = $api->manager->review($actor, $m[1], $restricted);
                         } else {
                             if(!array_key_exists('code',$body)&&!$api->manager->approvalRequirements()['require_totp'])$body['code']='';
                             $api->fields($body, ['sha256', 'schema_sha256', 'code', 'confirm']);

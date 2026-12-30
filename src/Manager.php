@@ -18,16 +18,24 @@ final class Manager
 
     public function approvalRequirements():array{return $this->policy->description();}
 
-    public function upload(string $actor, string $filename, string $sql): array
+    public function upload(string $actor, string $filename, string $sql, bool $restricted = false): array
     {
         if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,119}\.sql$/D', $filename)) {
             throw new Problem('sql_filename_required');
+        }
+        if ($restricted && !preg_match('/^[0-9]{3,4}_[a-z0-9_]{1,65}--[a-f0-9]{40}\.sql$/D', $filename)) {
+            throw new Problem('versioned_migration_filename_required');
         }
         $plan = $this->planner->parse($sql);
         $id = bin2hex(random_bytes(16));
         $sha = hash('sha256', $sql);
         $schema = $this->target->schemaHash();
-        $this->store->atomic(function () use ($actor, $filename, $sql, $id, $sha, $schema, $plan): void {
+        $this->store->atomic(function () use ($actor, $filename, $sql, $id, $sha, $schema, $plan, $restricted): void {
+            if ($restricted) {
+                $quota=$this->store->db->prepare("SELECT COUNT(*) FROM migrations WHERE uploader=? AND target=? AND (state='pending' OR created_at>=?)");
+                $quota->execute([$actor,$this->target->identity(),time()-3600]);
+                if ((int)$quota->fetchColumn()>=5) throw new Problem('preparation_quota_exceeded',429);
+            }
             try {
                 $this->store->db->prepare('INSERT INTO migrations(id,target,filename,sha256,sql,schema_hash,statements,uploader,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
                     ->execute([$id, $this->target->identity(), $filename, $sha, $sql, $schema, count($plan), $actor, time()]);
@@ -49,31 +57,31 @@ final class Manager
         return ['migrations' => $s->fetchAll(PDO::FETCH_ASSOC)];
     }
 
-    public function detail(string $id): array
+    public function detail(string $id, ?string $onlyUploader = null): array
     {
-        $r = $this->row($id);
+        $r = $this->row($id, $onlyUploader);
         unset($r['target'], $r['backup'], $r['factor_version'],$r['approval_policy']);
         $r['plan'] = $this->planner->summary($r['sql']);
         return $r;
     }
 
-    public function review(string $actor, string $id): array
+    public function review(string $actor, string $id, bool $restricted = false): array
     {
         $hash = $this->target->schemaHash();
-        $this->store->atomic(function () use ($actor, $id, $hash): void {
-            if ($this->row($id)['state'] !== 'pending') {
+        $this->store->atomic(function () use ($actor, $id, $hash, $restricted): void {
+            if ($this->row($id, $restricted ? $actor : null)['state'] !== 'pending') {
                 throw new Problem('migration_not_pending_or_changed', 409);
             }
             $this->store->db->prepare('UPDATE migrations SET schema_hash=? WHERE id=?')->execute([$hash, $id]);
             $this->store->event($actor, 'review_refreshed', $id);
         });
-        return $this->detail($id);
+        return $this->detail($id, $restricted ? $actor : null);
     }
 
-    private function row(string $id): array
+    private function row(string $id, ?string $onlyUploader = null): array
     {
         $r = $this->store->migration($id);
-        if (!hash_equals($r['target'], $this->target->identity())) {
+        if (!hash_equals($r['target'], $this->target->identity()) || ($onlyUploader !== null && !hash_equals($r['uploader'], $onlyUploader))) {
             throw new Problem('migration_not_found', 404);
         }
         return $r;

@@ -206,14 +206,18 @@ try {
     problem('database_under_maintenance',fn()=>$gate->withShared(fn()=>true));
     check($gate->set(false) && $gate->withShared(fn()=>true),'Flag survives worker termination until explicit resume');
 
-    $f = fixture(); [,, $target,$manager] = $f;
+    $f = fixture(); [$technicalStore,$technicalFactor,$target,$manager] = $f;
     $technicalToken='dbm_'.str_repeat('a',64);
     $technicalRecord=['token_sha256'=>hash('sha256',$technicalToken),'active'=>true,'expires_at'=>time()+3600];
     $readToken='dbm_'.str_repeat('b',64);
     $readRecord=array_replace($technicalRecord,['token_sha256'=>hash('sha256',$readToken),'scope'=>'schema_read']);
-    $technical=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>$technicalRecord,'tech:reader'=>$readRecord]);
+    $prepareToken='dbm_'.str_repeat('d',64);
+    $prepareRecord=array_replace($technicalRecord,['token_sha256'=>hash('sha256',$prepareToken),'scope'=>'migration_prepare']);
+    $otherToken='dbm_'.str_repeat('e',64);
+    $otherRecord=array_replace($prepareRecord,['token_sha256'=>hash('sha256',$otherToken)]);
+    $technical=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>$technicalRecord,'tech:reader'=>$readRecord,'tech:prepare'=>$prepareRecord,'tech:other'=>$otherRecord]);
     $technicalApp=AppFactory::create();
-    (new Api($manager,$target,$technical->authenticate(...),$technical->actors(),$technical->allowsRequest(...)))->register($technicalApp);
+    (new Api($manager,$target,$technical->authenticate(...),$technical->actors(),$technical->allowsRequest(...),$technical->canExecute(...)))->register($technicalApp);
     $technicalCall=static function(string $token,string $path='database',string $method='GET',?array $body=null)use($technicalApp){
         $req=(new ServerRequestFactory())->createServerRequest($method,'https://example.invalid/ops/db/'.$path)->withHeader('Authorization','Bearer '.$token)->withAttribute('actor','tech:agent');
         if($body!==null){$req=$req->withHeader('Content-Type','application/json');$req->getBody()->write(json_encode($body));}
@@ -230,6 +234,36 @@ try {
     foreach(['migrations','migrations/'.$technicalId,'setup','tables/example/extra'] as $path)check($technicalCall($readToken,$path)->getStatusCode()===403,'Schema reader denied non-schema GET');
     foreach(['database','tables','tables/example','migrations','migrations/'.$technicalId.'/review','migrations/'.$technicalId.'/approve'] as $path)check($technicalCall($readToken,$path,'POST',[])->getStatusCode()===403,'Schema reader denied all POST');
     check(!$technical->canExecute('tech:reader') && $technical->operatorActors()===['tech:agent'],'Schema reader cannot execute worker or enroll CLI');
+    $preparedName='113_synthetic--'.str_repeat('f',40).'.sql';
+    $preparedSql='CREATE TABLE prepared_fixture(id INT)';
+    check($technicalCall($prepareToken,'migrations','POST',['filename'=>'unversioned.sql','sql'=>$preparedSql])->getStatusCode()===422,'Preparer requires versioned filename');
+    $prepared=$technicalCall($prepareToken,'migrations','POST',['filename'=>$preparedName,'sql'=>$preparedSql]);
+    check($prepared->getStatusCode()===201 && !$target->executed,'Preparer stages without executing');
+    $preparedRow=json_decode((string)$prepared->getBody(),true);$preparedId=$preparedRow['id'];
+    check($preparedRow['state']==='pending' && $preparedRow['uploader']==='tech:prepare','Own candidate identified');
+    check($technicalCall($prepareToken,'migrations/'.$preparedId)->getStatusCode()===200,'Own detail');
+    check($technicalCall($prepareToken,'migrations/'.$preparedId.'/review','POST',[])->getStatusCode()===200,'Own review');
+    foreach([[$prepareToken,$technicalId],[$otherToken,$preparedId]] as [$token,$id]){
+        check($technicalCall($token,'migrations/'.$id)->getStatusCode()===404,'No detail of another actor candidate');
+        check($technicalCall($token,'migrations/'.$id.'/review','POST',[])->getStatusCode()===404,'No review of another actor candidate');
+    }
+    check($technicalCall($prepareToken,'migrations')->getStatusCode()===403,'No global migration listing');
+    check($technicalCall($prepareToken,'migrations/'.$preparedId.'/approve','POST',['sha256'=>$preparedRow['sha256'],'schema_sha256'=>$preparedRow['schema_hash'],'code'=>'000000','confirm'=>'APPLY'])->getStatusCode()===403,'Preparer never approves');
+    check(!$technical->canExecute('tech:prepare') && $technical->operatorActors()===['tech:agent'],'Preparer not worker or setup operator');
+    check($technicalCall($prepareToken,'migrations','POST',['filename'=>$preparedName,'sql'=>$preparedSql])->getStatusCode()===409,'No repeat candidate');
+    for($n=1;$n<5;$n++)check($technicalCall($prepareToken,'migrations','POST',['filename'=>$preparedName,'sql'=>'CREATE TABLE candidate_'.$n.'(id INT)'])->getStatusCode()===201,'Bounded preparer quota');
+    check($technicalCall($prepareToken,'migrations','POST',['filename'=>$preparedName,'sql'=>'CREATE TABLE quota_extra(id INT)'])->getStatusCode()===429,'Preparation quota enforced');
+    $opUri=$technicalFactor->provision('tech:agent');parse_str(parse_url($opUri,PHP_URL_QUERY),$opParams);
+    $technicalStore->db->exec("UPDATE factors SET enabled=1 WHERE actor='tech:agent'");
+    $approval=$technicalCall($technicalToken,'migrations/'.$preparedId.'/approve','POST',['sha256'=>$preparedRow['sha256'],'schema_sha256'=>$preparedRow['schema_hash'],'code'=>TOTP::create($opParams['secret'])->now(),'confirm'=>'APPLY']);
+    check($approval->getStatusCode()===202 && !$target->executed,'Distinct human operator queues with TOTP');
+    $preparedBackup=new FakeBackup();
+    check($manager->runNext($preparedBackup,$technical->canExecute(...))['state']==='succeeded' && $preparedBackup->calls===1 && count($target->executed)===1,'Worker backs up and executes human-approved candidate');
+    $target->executed=[];
+    $panel=$technicalApp->handle((new ServerRequestFactory())->createServerRequest('GET','https://example.invalid/ops/db/approval'));
+    check($panel->getStatusCode()===200 && str_contains($panel->getHeaderLine('Content-Security-Policy'),"frame-ancestors 'none'") && !str_contains((string)$panel->getBody(),$technicalToken),'Static approval panel without credentials');
+    $insecurePanel=$technicalApp->handle((new ServerRequestFactory())->createServerRequest('GET','http://example.invalid/ops/db/approval'));
+    check($insecurePanel->getStatusCode()===403,'Approval UI HTTPS only');
     check($technicalCall('dbm_'.str_repeat('c',64))->getStatusCode()===401,'Unknown technical token denied');
     foreach([['active'=>false],['expires_at'=>time()-1]] as $change){
         $disabledReader=new \TitoLabs\DbManager\TechnicalAccess(['tech:reader'=>array_replace($readRecord,$change)]);
@@ -243,10 +277,13 @@ try {
         $req=(new ServerRequestFactory())->createServerRequest('POST','https://example.invalid/ops/db/setup/'.$action)->withHeader('Origin','https://example.invalid')->withHeader('Content-Type','application/json')->withHeader('Authorization','Bearer '.$readToken);
         $req->getBody()->write('{}');
         $res=$setupApp->handle($req);
+        $prepareRes=$setupApp->handle($req->withHeader('Authorization','Bearer '.$prepareToken));
+        check($prepareRes->getStatusCode()===403,'Preparer denied setup');
         check($res->getStatusCode()===403 && json_decode((string)$res->getBody(),true)['error']==='technical_scope_forbidden','Schema reader denied setup before state access');
     }
     $revoked=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>array_replace($technicalRecord,['active'=>false])]);
     check(!$revoked->canExecute('tech:agent'),'Worker rejects revoked technical identity');
+    $f=fixture(); [,, $target,$manager]=$f;
     $app = AppFactory::create();
     (new Api($manager,$target,fn($request)=>$request->getAttribute('actor'),['owner:1']))->register($app);
     $requests = new ServerRequestFactory();

@@ -16,7 +16,7 @@ final class TechnicalAccess
                 || !is_array($record) || array_diff(array_keys($record),['token_sha256','expires_at','active','scope'])
                 || !is_string($record['token_sha256']??null) || !preg_match('/^[a-f0-9]{64}$/D',$record['token_sha256'])
                 || !is_int($record['expires_at']??null) || $record['expires_at']<=0
-                || (array_key_exists('scope',$record) && !in_array($record['scope'],['operator','schema_read'],true))
+                || (array_key_exists('scope',$record) && !in_array($record['scope'],['operator','schema_read','migration_prepare'],true))
                 || !is_bool($record['active']??null) || isset($hashes[$record['token_sha256']])) {
                 throw new Problem('invalid_technical_principal',503);
             }
@@ -40,8 +40,12 @@ final class TechnicalAccess
     {
         if (!$this->isActive($actor)) return false;
         if ($this->canExecute($actor)) return true;
-        return $method==='GET' && ($tail==='database' || $tail==='tables'
-            || preg_match('/^tables\/[a-zA-Z0-9_]{1,64}$/D',$tail)===1);
+        if ($method==='GET' && ($tail==='database' || $tail==='tables'
+            || preg_match('/^tables\/[a-zA-Z0-9_]{1,64}$/D',$tail)===1)) return true;
+        if (($this->principals[$actor]['scope']??'')!=='migration_prepare') return false;
+        return ($method==='POST' && $tail==='migrations')
+            || ($method==='GET' && preg_match('/^migrations\/[a-f0-9]{32}$/D',$tail)===1)
+            || ($method==='POST' && preg_match('/^migrations\/[a-f0-9]{32}\/review$/D',$tail)===1);
     }
 
     private function isActive(string $actor):bool
