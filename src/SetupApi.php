@@ -57,6 +57,7 @@ final class SetupApi
                 if(!is_array($body)||($body!==[]&&array_is_list($body)))throw new Problem('setup_object_required',400);
                 $context=($this->context)();$actor=$context['access']->authenticate($request);
                 if($actor===null)throw new Problem('technical_access_required',401);
+                if(!$context['access']->canExecute($actor))throw new Problem('technical_scope_forbidden',403);
                 foreach(['worker.lock','setup.lock'] as $file){
                     $path=$context['state_dir'].'/'.$file;if(is_link($path))throw new Problem('private_lock_required',503);
                     $h=fopen($path,'c+');if(!$h)throw new Problem('private_lock_required',503);$locks[]=$h;chmod($path,0600);

@@ -209,9 +209,11 @@ try {
     $f = fixture(); [,, $target,$manager] = $f;
     $technicalToken='dbm_'.str_repeat('a',64);
     $technicalRecord=['token_sha256'=>hash('sha256',$technicalToken),'active'=>true,'expires_at'=>time()+3600];
-    $technical=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>$technicalRecord]);
+    $readToken='dbm_'.str_repeat('b',64);
+    $readRecord=array_replace($technicalRecord,['token_sha256'=>hash('sha256',$readToken),'scope'=>'schema_read']);
+    $technical=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>$technicalRecord,'tech:reader'=>$readRecord]);
     $technicalApp=AppFactory::create();
-    (new Api($manager,$target,$technical->authenticate(...),$technical->actors()))->register($technicalApp);
+    (new Api($manager,$target,$technical->authenticate(...),$technical->actors(),$technical->allowsRequest(...)))->register($technicalApp);
     $technicalCall=static function(string $token,string $path='database',string $method='GET',?array $body=null)use($technicalApp){
         $req=(new ServerRequestFactory())->createServerRequest($method,'https://example.invalid/ops/db/'.$path)->withHeader('Authorization','Bearer '.$token)->withAttribute('actor','tech:agent');
         if($body!==null){$req=$req->withHeader('Content-Type','application/json');$req->getBody()->write(json_encode($body));}
@@ -224,6 +226,25 @@ try {
     $technicalId=json_decode((string)$technicalUpload->getBody(),true)['id'];
     check($technicalCall($technicalToken,'migrations/'.$technicalId.'/review','POST',[])->getStatusCode()===200,'Technical review API');
     check($technicalCall($technicalToken,'migrations/'.$technicalId.'/approve','POST',['sha256'=>str_repeat('a',64),'schema_sha256'=>$target->schemaHash(),'code'=>'000000','confirm'=>'APPLY'])->getStatusCode()!==202,'Technical bearer alone cannot bypass hash/TOTP');
+    foreach(['database','tables','tables/example'] as $path)check($technicalCall($readToken,$path)->getStatusCode()===200,'Schema reader metadata API');
+    foreach(['migrations','migrations/'.$technicalId,'setup','tables/example/extra'] as $path)check($technicalCall($readToken,$path)->getStatusCode()===403,'Schema reader denied non-schema GET');
+    foreach(['database','tables','tables/example','migrations','migrations/'.$technicalId.'/review','migrations/'.$technicalId.'/approve'] as $path)check($technicalCall($readToken,$path,'POST',[])->getStatusCode()===403,'Schema reader denied all POST');
+    check(!$technical->canExecute('tech:reader') && $technical->operatorActors()===['tech:agent'],'Schema reader cannot execute worker or enroll CLI');
+    check($technicalCall('dbm_'.str_repeat('c',64))->getStatusCode()===401,'Unknown technical token denied');
+    foreach([['active'=>false],['expires_at'=>time()-1]] as $change){
+        $disabledReader=new \TitoLabs\DbManager\TechnicalAccess(['tech:reader'=>array_replace($readRecord,$change)]);
+        $req=(new ServerRequestFactory())->createServerRequest('GET','https://example.invalid/ops/db/database')->withHeader('Authorization','Bearer '.$readToken);
+        check($disabledReader->authenticate($req)===null && !$disabledReader->allowsRequest('tech:reader','GET','database'),'Revoked or expired reader denied');
+    }
+    foreach(['admin',null,true] as $invalidScope)problem('invalid_technical_principal',fn()=>new \TitoLabs\DbManager\TechnicalAccess(['tech:reader'=>array_replace($readRecord,['scope'=>$invalidScope])]));
+    $setupApp=AppFactory::create();
+    (new \TitoLabs\DbManager\SetupApi(fn()=>['access'=>$technical],'https://example.invalid'))->register($setupApp);
+    foreach(['redeem','status','begin','confirm','finish','cancel'] as $action){
+        $req=(new ServerRequestFactory())->createServerRequest('POST','https://example.invalid/ops/db/setup/'.$action)->withHeader('Origin','https://example.invalid')->withHeader('Content-Type','application/json')->withHeader('Authorization','Bearer '.$readToken);
+        $req->getBody()->write('{}');
+        $res=$setupApp->handle($req);
+        check($res->getStatusCode()===403 && json_decode((string)$res->getBody(),true)['error']==='technical_scope_forbidden','Schema reader denied setup before state access');
+    }
     $revoked=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>array_replace($technicalRecord,['active'=>false])]);
     check(!$revoked->canExecute('tech:agent'),'Worker rejects revoked technical identity');
     $app = AppFactory::create();

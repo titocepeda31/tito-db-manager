@@ -11,14 +11,17 @@ use Throwable;
 final class Api
 {
     private \Closure $authenticate;
+    private ?\Closure $authorize;
 
     public function __construct(
         private Manager $manager,
         private Target $target,
         callable $authenticate,
         private array $allowedActors,
+        ?callable $authorize = null,
     ) {
         $this->authenticate = \Closure::fromCallable($authenticate);
+        $this->authorize = $authorize === null ? null : \Closure::fromCallable($authorize);
     }
 
     public function register(App $app, string $prefix = '/ops/db'): void
@@ -41,6 +44,9 @@ final class Api
                 }
                 $method = $request->getMethod();
                 $tail = $args['tail'] ?? '';
+                if ($api->authorize !== null && !($api->authorize)($actor, $method, $tail)) {
+                    throw new Problem('technical_scope_forbidden', 403);
+                }
                 if ($request->getQueryParams()) {
                     $allowed = $method === 'GET' && $tail === 'tables' ? ['after'] : [];
                     if (array_diff(array_keys($request->getQueryParams()), $allowed)) {
