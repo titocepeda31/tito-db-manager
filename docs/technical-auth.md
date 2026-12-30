@@ -35,3 +35,11 @@ No hay migración MySQL ni cambio en tablas de usuarios. El paquete conserva pan
 ## Asistentes de solo lectura
 
 Crear una identidad independiente con un token nuevo, hash y vencimiento propios, y `'scope' => 'schema_read'`. Solo se permite GET database, tables y tables/{tabla}. Se deniega historial de migraciones, toda escritura HTTP, enrolamiento de factores y ejecución del worker, incluso si el actor tuvo una aprobación previa. Los valores de alcance desconocidos se rechazan al cargar la configuración. No se necesita TOTP para consultar metadatos. El operador existente conserva sus permisos y TOTP. Usar un canal privado para las consultas; nunca publicar esquemas ni credenciales en repositorios públicos.
+
+## Preparación técnica y aprobación humana (#7)
+
+Un principal independiente con `'scope' => 'migration_prepare'` puede consultar metadatos y cargar candidatos SQL de nombre versionado (por ejemplo `113_ejemplo--<commit completo de 40 hex>.sql`). Puede consultar/revisar únicamente sus propios candidatos; no listar globalmente, aprobar, enrolar factores ni ejecutar el worker. Máximo cinco candidatos pendientes o creados en la última hora por identidad y destino. Los nombres son una convención de procedencia, no una prueba de autenticidad: el puente debe verificar el archivo exacto de main, y el operador debe revisar SQL/huella/destino antes de aprobar.
+
+Con el gestor habilitado, la página técnica HTTPS `/ops/db/approval#id=<id de 32 hex>` muestra el candidato mediante el token de operador introducido **solo en ese origen** (memoria de la página, nunca URL, GitHub, browser storage o chat). Muestra SQL original, huellas, estado y plan; la persona confirma y escribe TOTP para llamar al endpoint de aprobación existente. El worker existente vuelve a validar autoridad y huellas, genera respaldo y aplica tras autorización. No se automatiza TOTP ni se comparte el token de operador con asistentes. Configurar y verificar cron actualizado y respaldo antes de aprobar. Si la revisión/ejecución falla, no reintentar a ciegas.
+
+El puente de preparación es un componente separado. La autorización temporal de metadatos no autoriza un secreto de preparación permanente. Usar una rama protegida o alternativa aprobada expresamente. No habilitar la nueva identidad hasta validar QA aislada, compatibilidad del host y provisión privada.

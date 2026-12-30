@@ -52,3 +52,45 @@ test('Asistente TOTP escritorio/móvil: autorización privada, QR local, confirm
   }
  }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
 });
+
+test('Approval panel: exact candidate and explicit TOTP, no credentials stored',async()=>{
+ const id='a'.repeat(32),sha='b'.repeat(64),schema='c'.repeat(64),token='dbm_'+'d'.repeat(64);
+ const row={id,sha256:sha,schema_hash:schema,filename:'113_synthetic--'+'f'.repeat(40)+'.sql',state:'pending',uploader:'tech:prepare',sql:'CREATE TABLE sample(id INT)',plan:[{implicit_commit_possible:true}]};
+ const operations=[];
+ const server=createServer(async(req,res)=>{
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  if(req.url==='/ops/db/approval'){res.setHeader('Content-Type','text/html');res.end(await readFile(new URL('../web/approval.html',import.meta.url)));return}
+  if(req.url.startsWith('/ops/db/approval/assets/')){
+   const name=req.url.split('/').at(-1);
+   if(!['approval.js','approval.css'].includes(name)){res.writeHead(404).end();return}
+   res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':'text/css');res.end(await readFile(new URL('../web/'+name,import.meta.url)));return;
+  }
+  let raw='';for await(const part of req) raw+=part;
+  operations.push({url:req.url,method:req.method,auth:req.headers.authorization,body:raw?JSON.parse(raw):null});
+  res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url.endsWith('/approve')?{id,state:'queued'}:row));
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const origin='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true});
+ try{
+  for(const width of [390,1366]){
+   operations.length=0;const page=await browser.newPage({viewport:{width,height:900}});
+   await page.goto(origin+'/ops/db/approval#id='+id);
+   assert.equal(await page.locator('#migration').inputValue(),id);
+   assert.equal(await page.evaluate(()=>location.hash),'');
+   await page.locator('#token').fill(token);await page.locator('#load').click();
+   await page.locator('#review').waitFor();assert.equal(await page.locator('#sql').textContent(),row.sql);
+   assert.equal(await page.locator('#token').inputValue(),'');
+   assert.equal(await page.locator('#approve').isDisabled(),true);
+   await page.locator('#otp').fill('123456');assert.equal(await page.locator('#approve').isDisabled(),true);
+   await page.locator('#confirm').check();await page.locator('#approve').click();
+   await page.getByText('Autorizada. El worker', {exact:false}).waitFor();
+   assert.deepEqual(operations.map(op=>op.method),['GET','POST','POST']);
+   assert.deepEqual(operations[2].body,{sha256:sha,schema_sha256:schema,code:'123456',confirm:'APPLY'});
+   assert(operations.every(op=>op.auth==='Bearer '+token));
+   assert.equal(await page.locator('#otp').inputValue(),'');
+   assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   await page.close();
+  }
+ }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
+});

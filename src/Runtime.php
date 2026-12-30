@@ -62,7 +62,7 @@ final class Runtime
 
     public function api(): Api
     {
-        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors(), $this->access->allowsRequest(...));
+        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors(), $this->access->allowsRequest(...), $this->access->canExecute(...));
     }
 
     public function canExecute(string $actor): bool
