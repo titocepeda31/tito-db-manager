@@ -251,8 +251,8 @@ try {
     check($technicalCall($prepareToken,'migrations/'.$preparedId.'/approve','POST',['sha256'=>$preparedRow['sha256'],'schema_sha256'=>$preparedRow['schema_hash'],'code'=>'000000','confirm'=>'APPLY'])->getStatusCode()===403,'Preparer never approves');
     check(!$technical->canExecute('tech:prepare') && $technical->operatorActors()===['tech:agent'],'Preparer not worker or setup operator');
     check($technicalCall($prepareToken,'migrations','POST',['filename'=>$preparedName,'sql'=>$preparedSql])->getStatusCode()===409,'No repeat candidate');
-    for($n=1;$n<5;$n++)check($technicalCall($prepareToken,'migrations','POST',['filename'=>$preparedName,'sql'=>'CREATE TABLE candidate_'.$n.'(id INT)'])->getStatusCode()===201,'Bounded preparer quota');
-    check($technicalCall($prepareToken,'migrations','POST',['filename'=>$preparedName,'sql'=>'CREATE TABLE quota_extra(id INT)'])->getStatusCode()===429,'Preparation quota enforced');
+    for($n=1;$n<5;$n++)check($technicalCall($prepareToken,'migrations','POST',['filename'=>'113_candidate_'.$n.'--'.str_repeat('f',40).'.sql','sql'=>'CREATE TABLE candidate_'.$n.'(id INT)'])->getStatusCode()===201,'Bounded preparer quota');
+    check($technicalCall($prepareToken,'migrations','POST',['filename'=>'113_quota_extra--'.str_repeat('f',40).'.sql','sql'=>'CREATE TABLE quota_extra(id INT)'])->getStatusCode()===429,'Preparation quota enforced');
     $opUri=$technicalFactor->provision('tech:agent');parse_str(parse_url($opUri,PHP_URL_QUERY),$opParams);
     $technicalStore->db->exec("UPDATE factors SET enabled=1 WHERE actor='tech:agent'");
     $approval=$technicalCall($technicalToken,'migrations/'.$preparedId.'/approve','POST',['sha256'=>$preparedRow['sha256'],'schema_sha256'=>$preparedRow['schema_hash'],'code'=>TOTP::create($opParams['secret'])->now(),'confirm'=>'APPLY']);
