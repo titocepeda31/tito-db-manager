@@ -13,9 +13,10 @@ final class TechnicalAccess
         $hashes=[];
         foreach ($principals as $actor=>$record) {
             if (!is_string($actor) || !preg_match('/^tech:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/D',$actor)
-                || !is_array($record) || array_diff(array_keys($record),['token_sha256','expires_at','active'])
+                || !is_array($record) || array_diff(array_keys($record),['token_sha256','expires_at','active','scope'])
                 || !is_string($record['token_sha256']??null) || !preg_match('/^[a-f0-9]{64}$/D',$record['token_sha256'])
                 || !is_int($record['expires_at']??null) || $record['expires_at']<=0
+                || (array_key_exists('scope',$record) && !in_array($record['scope'],['operator','schema_read'],true))
                 || !is_bool($record['active']??null) || isset($hashes[$record['token_sha256']])) {
                 throw new Problem('invalid_technical_principal',503);
             }
@@ -25,7 +26,25 @@ final class TechnicalAccess
 
     public function actors():array { return array_keys($this->principals); }
 
+    public function operatorActors():array
+    {
+        return array_values(array_filter($this->actors(),$this->canExecute(...)));
+    }
+
     public function canExecute(string $actor):bool
+    {
+        return $this->isActive($actor) && ($this->principals[$actor]['scope']??'operator')==='operator';
+    }
+
+    public function allowsRequest(string $actor,string $method,string $tail):bool
+    {
+        if (!$this->isActive($actor)) return false;
+        if ($this->canExecute($actor)) return true;
+        return $method==='GET' && ($tail==='database' || $tail==='tables'
+            || preg_match('/^tables\/[a-zA-Z0-9_]{1,64}$/D',$tail)===1);
+    }
+
+    private function isActive(string $actor):bool
     {
         $record=$this->principals[$actor]??null;
         return $record!==null && $record['active']===true && $record['expires_at']>time();
@@ -37,7 +56,7 @@ final class TechnicalAccess
             || !preg_match('/^Bearer (dbm_[a-f0-9]{64})$/D',$request->getHeaderLine('Authorization'),$m)) return null;
         $digest=hash('sha256',$m[1]);
         foreach ($this->principals as $actor=>$record) {
-            if (hash_equals($record['token_sha256'],$digest) && $this->canExecute($actor)) return $actor;
+            if (hash_equals($record['token_sha256'],$digest) && $this->isActive($actor)) return $actor;
         }
         return null;
     }

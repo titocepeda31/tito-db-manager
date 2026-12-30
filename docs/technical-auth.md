@@ -1,6 +1,6 @@
 # Autenticación técnica independiente
 
-Runtime exige `technical_principals` privado y rechaza configuraciones antiguas con solo callbacks/sesiones. No consulta usuarios, roles ni empresas del POS. Cada identidad tiene autoridad técnica global sobre la instalación, no sobre una empresa. Dar credenciales solo a operadores/asistentes de confianza.
+Runtime exige `technical_principals` privado y rechaza configuraciones antiguas con solo callbacks/sesiones. No consulta usuarios, roles ni empresas del POS. Cada identidad técnica actúa sobre la instalación, no sobre una empresa. El alcance `operator` permite operaciones de migración sujetas a aprobación; `schema_read` solo permite metadatos de estructura. Los registros sin alcance conservan el comportamiento histórico de operador.
 
 ```php
 // Dentro del config privado, nunca en Git ni en parámetros HTTP:
@@ -9,6 +9,7 @@ Runtime exige `technical_principals` privado y rechaza configuraciones antiguas 
       'token_sha256' => 'REEMPLAZAR_POR_SHA256_DEL_TOKEN_COMPLETO',
       'expires_at' => 0, // REEMPLAZAR por Unix timestamp futuro, entero.
       'active' => true,
+      'scope' => 'operator',
    ],
  ],
 ```
@@ -30,3 +31,7 @@ En producción se conserva TOTP obligatorio y enrolamiento por asistente técnic
 5. Validar token válido/incorrecto/revocado/vencido, rechazo de sesión POS, metadatos, SQL sintético, TOTP y restauración en instancia aislada. La activación y migraciones productivas requieren autorización aparte.
 
 No hay migración MySQL ni cambio en tablas de usuarios. El paquete conserva panel genérico para herramientas técnicas independientes; no se monta en el menú comercial del POS. Los callbacks de autenticación del motor Api usados en pruebas son un punto de composición de código de confianza; Runtime público exige siempre TechnicalAccess.
+
+## Asistentes de solo lectura
+
+Crear una identidad independiente con un token nuevo, hash y vencimiento propios, y `'scope' => 'schema_read'`. Solo se permite GET database, tables y tables/{tabla}. Se deniega historial de migraciones, toda escritura HTTP, enrolamiento de factores y ejecución del worker, incluso si el actor tuvo una aprobación previa. Los valores de alcance desconocidos se rechazan al cargar la configuración. No se necesita TOTP para consultar metadatos. El operador existente conserva sus permisos y TOTP. Usar un canal privado para las consultas; nunca publicar esquemas ni credenciales en repositorios públicos.

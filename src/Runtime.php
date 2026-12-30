@@ -17,7 +17,7 @@ final class Runtime
     {
         $policy=ApprovalPolicy::fromConfig($config);
         $this->access=new TechnicalAccess($config['technical_principals']??[]);
-        $this->config=['allowed_actors'=>$this->access->actors()]+$config;
+        $this->config=['allowed_actors'=>$this->access->operatorActors()]+$config;
         $root = realpath($config['public_root'] ?? '');
         if (!$root) {
             throw new Problem('public_root_required', 503);
@@ -62,7 +62,7 @@ final class Runtime
 
     public function api(): Api
     {
-        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors());
+        return new Api($this->manager, $this->target, $this->access->authenticate(...), $this->access->actors(), $this->access->allowsRequest(...));
     }
 
     public function canExecute(string $actor): bool
