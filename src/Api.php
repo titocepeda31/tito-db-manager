@@ -13,6 +13,7 @@ final class Api
     private \Closure $authenticate;
     private ?\Closure $authorize;
     private ?\Closure $operator;
+    private ?\Closure $development;
 
     public function __construct(
         private Manager $manager,
@@ -21,10 +22,12 @@ final class Api
         private array $allowedActors,
         ?callable $authorize = null,
         ?callable $operator = null,
+        ?callable $development = null,
     ) {
         $this->authenticate = \Closure::fromCallable($authenticate);
         $this->authorize = $authorize === null ? null : \Closure::fromCallable($authorize);
         $this->operator = $operator === null ? null : \Closure::fromCallable($operator);
+        $this->development = $development === null ? null : \Closure::fromCallable($development);
     }
 
     public function register(App $app, string $prefix = '/ops/db'): void
@@ -100,6 +103,14 @@ final class Api
                         $api->fields($body, ['filename', 'sql']);
                         $result = $api->manager->upload($actor, $body['filename'], $body['sql'], $restricted);
                         $status = 201;
+                    } elseif (preg_match('/^migrations\/([a-f0-9]{32})\/approve-development$/D', $tail, $m)) {
+                        if (!$restricted || $api->development===null || !($api->development)($actor)) {
+                            throw new Problem('technical_scope_forbidden',403);
+                        }
+                        $api->fields($body, ['sha256','schema_sha256','confirm']);
+                        if ($body['confirm']!=='APPLY') throw new Problem('explicit_confirmation_required');
+                        $result=$api->manager->approveDevelopment($actor,$m[1],$body['sha256'],$body['schema_sha256']);
+                        $status=202;
                     } elseif (preg_match('/^migrations\/([a-f0-9]{32})\/(approve|review)$/D', $tail, $m)) {
                         if ($m[2] === 'review') {
                             $api->fields($body, []);
