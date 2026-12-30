@@ -43,3 +43,34 @@ Un principal independiente con `'scope' => 'migration_prepare'` puede consultar 
 Con el gestor habilitado, la página técnica HTTPS `/ops/db/approval#id=<id de 32 hex>` muestra el candidato mediante el token de operador introducido **solo en ese origen** (memoria de la página, nunca URL, GitHub, browser storage o chat). Muestra SQL original, huellas, estado y plan; la persona confirma y escribe TOTP para llamar al endpoint de aprobación existente. El worker existente vuelve a validar autoridad y huellas, genera respaldo y aplica tras autorización. No se automatiza TOTP ni se comparte el token de operador con asistentes. Configurar y verificar cron actualizado y respaldo antes de aprobar. Si la revisión/ejecución falla, no reintentar a ciegas.
 
 El puente de preparación es un componente separado. La autorización temporal de metadatos no autoriza un secreto de preparación permanente. Usar una rama protegida o alternativa aprobada expresamente. No habilitar la nueva identidad hasta validar QA aislada, compatibilidad del host y provisión privada.
+
+## Aprobación delegada desde asistente — desarrollo aislado
+
+No es una prueba de identidad humana independiente: el asistente recibe una autorización explícita
+en conversación para un candidato concreto y usa una credencial delegada. Debe registrar el consentimiento
+y la evidencia de ejecución; si la huella cambia, pedir una nueva autorización. No aceptar códigos TOTP por chat.
+
+En una instalación de **desarrollo realmente aislada** (BD de pruebas separada, cuenta limitada,
+sin ventas reales, sin datos sensibles ni integraciones de producción) configurar una sola vez
+`environment=development`, `isolated_environment=true`, `require_totp=false` y el
+scope `migration_dev` de un principal técnico dedicado. No cambiar una instalación productiva
+de nombre para obtener esta facilidad. La cuenta y destino siguen siendo privados.
+En Tito, las banderas respectivas son `db_manager_environment`, `db_manager_isolated_environment`
+y `db_manager_require_totp`. El scope se define en `db_manager_principals` como siempre.
+
+Este scope combina preparación limitada y aprobación de **sus propios** candidatos versionados.
+Está inactivo si la política no es exactamente desarrollo aislado sin TOTP; staging, producción y
+configuración por defecto no pueden autenticarlo. No lista migraciones ajenas, no usa la aprobación
+de operador, no enrola factores. `POST /ops/db/migrations/{id}/approve-development` recibe solo
+`sha256`, `schema_sha256` y `confirm: APPLY`. La política se verifica nuevamente en el motor;
+las huellas y el propietario se validan en la transacción de cola. La auditoría registra
+`approved_delegated_development`. El worker revalida la política, vigencia del actor, huellas,
+respaldo y mantenimiento como antes; no aplica inmediatamente desde HTTP.
+No hay código TOTP inventado, cambio del esquema de negocio ni excepción en producción.
+
+El puente debe verificar SHA de main, Technical checks, archivo exacto, destino permitido y
+huellas contra el consentimiento; no volver a revisar o aplicar automáticamente ante cambios o errores.
+Una credencial delegada puede emitir solicitudes sin intervención humana técnica adicional:
+su seguridad depende del aislamiento y de proteger el canal que la posee. No introducir tokens
+de operador de producción en Secrets. Antes de activar, probar revocación, restauración aislada
+y políticas negativas; conservar aprobación humana TOTP en producción.
