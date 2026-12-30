@@ -281,6 +281,54 @@ try {
         check($prepareRes->getStatusCode()===403,'Preparer denied setup');
         check($res->getStatusCode()===403 && json_decode((string)$res->getBody(),true)['error']==='technical_scope_forbidden','Schema reader denied setup before state access');
     }
+    // Delegated approval is separate from operator/factor permissions; default and production fail closed.
+    $devToken='dbm_'.str_repeat('9',64);
+    $devRecord=array_replace($technicalRecord,['token_sha256'=>hash('sha256',$devToken),'scope'=>'migration_dev']);
+    $devActor='tech:dev-agent';
+    $devReq=(new ServerRequestFactory())->createServerRequest('GET','https://example.invalid/ops/db/database')->withHeader('Authorization','Bearer '.$devToken);
+    foreach([null,new ApprovalPolicy('production'),new ApprovalPolicy('development',true,true),new ApprovalPolicy('staging',false,true)] as $closedPolicy){
+        $closed=new \TitoLabs\DbManager\TechnicalAccess([$devActor=>$devRecord],$closedPolicy);
+        check($closed->authenticate($devReq)===null&&!$closed->canExecuteMigration($devActor),'Dev credential inactive outside isolated development without TOTP');
+        check(!$closed->allowsRequest($devActor,'POST','migrations/'.str_repeat('a',32).'/approve-development'),'Dev endpoint denied outside policy');
+    }
+    $devPolicy=new ApprovalPolicy('development',false,true);
+    $devAccess=new \TitoLabs\DbManager\TechnicalAccess([$devActor=>$devRecord,'tech:prepare'=>$prepareRecord,'tech:agent'=>$technicalRecord],$devPolicy);
+    check($devAccess->authenticate($devReq)===$devActor && $devAccess->canExecuteMigration($devActor),'Isolated dev credential active for worker');
+    check(!$devAccess->canExecute($devActor)&&!in_array($devActor,$devAccess->operatorActors(),true),'Dev credential cannot enroll or become human operator');
+    [$devStore,$devFactor,$devTarget]=fixture();
+    $devManager=new Manager($devStore,$devTarget,new SqlPlan(),$devFactor,$devPolicy);
+    $devApp=AppFactory::create();
+    (new Api($devManager,$devTarget,$devAccess->authenticate(...),$devAccess->actors(),$devAccess->allowsRequest(...),$devAccess->canExecute(...),$devAccess->canApproveDevelopment(...)))->register($devApp);
+    $devCall=static function(string $token,string $path,string $method='GET',?array $body=null)use($devApp){
+        $req=(new ServerRequestFactory())->createServerRequest($method,'https://example.invalid/ops/db/'.$path)->withHeader('Authorization','Bearer '.$token);
+        if($body!==null){$req=$req->withHeader('Content-Type','application/json');$req->getBody()->write(json_encode($body));}
+        return $devApp->handle($req);
+    };
+    $other=$devManager->upload('tech:prepare','120_other--'.str_repeat('f',40).'.sql','CREATE TABLE other_fixture(id INT)',true);
+    $uploaded=$devCall($devToken,'migrations','POST',['filename'=>'121_dev--'.str_repeat('f',40).'.sql','sql'=>'CREATE TABLE dev_fixture(id INT)']);
+    check($uploaded->getStatusCode()===201,'Dev actor stages versioned candidate');
+    $devRow=json_decode((string)$uploaded->getBody(),true);
+    $devPath='migrations/'.$devRow['id'];
+    $devBody=['sha256'=>$devRow['sha256'],'schema_sha256'=>$devRow['schema_hash'],'confirm'=>'APPLY'];
+    check($devCall($devToken,'migrations')->getStatusCode()===403,'Dev cannot list global candidates');
+    check($devCall($devToken,$devPath.'/approve','POST',$devBody)->getStatusCode()===403,'Dev cannot use operator approval');
+    check($devCall($prepareToken,$devPath.'/approve-development','POST',$devBody)->getStatusCode()===403,'Prepare-only cannot approve');
+    check($devCall($technicalToken,$devPath.'/approve-development','POST',$devBody)->getStatusCode()===403,'Operator does not use delegated endpoint');
+    check($devCall($devToken,'migrations/'.$other['id'].'/approve-development','POST',['sha256'=>$other['sha256'],'schema_sha256'=>$other['schema_hash'],'confirm'=>'APPLY'])->getStatusCode()===404,'Dev cannot approve other actor candidate');
+    check($devCall($devToken,$devPath.'/approve-development','POST',array_replace($devBody,['confirm'=>'NO']))->getStatusCode()!==202,'Explicit APPLY required');
+    check($devCall($devToken,$devPath.'/approve-development','POST',array_replace($devBody,['sha256'=>str_repeat('0',64)]))->getStatusCode()===409,'Exact SQL hash required');
+    $devTarget->schema='changed';
+    check($devCall($devToken,$devPath.'/approve-development','POST',$devBody)->getStatusCode()===409,'Schema drift requires new review and consent');
+    $devTarget->schema='initial';
+    problem('isolated_development_required',fn()=>(new Manager($devStore,$devTarget,new SqlPlan(),$devFactor))->approveDevelopment($devActor,$devRow['id'],$devRow['sha256'],$devRow['schema_hash']));
+    check($devCall($devToken,$devPath.'/approve-development','POST',$devBody)->getStatusCode()===202&&!$devTarget->executed,'Explicit delegated request queues only');
+    check($devCall($devToken,$devPath.'/approve-development','POST',$devBody)->getStatusCode()===409,'Repeated approval rejected');
+    $devBackup=new FakeBackup();
+    check($devManager->runNext($devBackup,$devAccess->canExecuteMigration(...))['state']==='succeeded'&&$devBackup->calls===1&&count($devTarget->executed)===1,'Worker backs up and executes delegated candidate');
+    check((int)$devStore->db->query("SELECT COUNT(*) FROM audit WHERE event='approved_delegated_development'")->fetchColumn()===1,'Delegated approval separately audited');
+    $devRevoked=new \TitoLabs\DbManager\TechnicalAccess([$devActor=>array_replace($devRecord,['active'=>false])],$devPolicy);
+    check(!$devRevoked->canExecuteMigration($devActor),'Revoked dev actor fails worker authorization');
+
     $revoked=new \TitoLabs\DbManager\TechnicalAccess(['tech:agent'=>array_replace($technicalRecord,['active'=>false])]);
     check(!$revoked->canExecute('tech:agent'),'Worker rejects revoked technical identity');
     $f=fixture(); [,, $target,$manager]=$f;
